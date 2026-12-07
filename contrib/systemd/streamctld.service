@@ -1,0 +1,18 @@
+# Install as a user unit:
+#   install -Dm755 target/release/streamctld ~/.local/bin/streamctld
+#   install -Dm644 contrib/systemd/streamctld.service ~/.config/systemd/user/streamctld.service
+#   systemctl --user daemon-reload && systemctl --user enable --now streamctld
+[Unit]
+Description=streamctl daemon (Stream Deck)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/streamctld
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=streamctld=info
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
