@@ -1,19 +1,48 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use anyhow::{ensure, Context, Result};
 use elgato_streamdeck::AsyncStreamDeck;
 use image::{DynamicImage, RgbImage};
-use streamctl_core::{DeviceInfo, Event};
+use streamctl_core::{Config, DeviceInfo, Event, KeyConfig, KeySource, DEFAULT_BRIGHTNESS};
 use tokio::sync::{broadcast, Mutex};
+
+/// What one key should show and do.
+#[derive(Clone, Default)]
+pub struct KeyState {
+    pub source: Option<KeySource>,
+    pub image: Option<DynamicImage>,
+    pub press: Option<Vec<String>>,
+}
 
 /// Everything the daemon knows. Lives behind one lock so that applying a
 /// command and (re)applying the saved layout after a reconnect never interleave.
-#[derive(Default)]
 pub struct Inner {
     pub brightness: u8,
     /// Desired key contents, redrawn whenever the deck (re)connects.
-    pub keys: BTreeMap<u8, DynamicImage>,
+    pub keys: BTreeMap<u8, KeyState>,
     /// The connected deck, if any.
     pub device: Option<(AsyncStreamDeck, DeviceInfo)>,
+}
+
+impl Inner {
+    /// The running setup expressed as a (normalised) config.
+    pub fn config(&self) -> Config {
+        let keys = self
+            .keys
+            .iter()
+            .map(|(&k, s)| {
+                let mut kc = KeyConfig { press: s.press.clone(), ..Default::default() };
+                match &s.source {
+                    Some(KeySource::Color { r, g, b }) => kc.color = Some(format!("#{r:02x}{g:02x}{b:02x}")),
+                    Some(KeySource::Image { path }) => kc.image = Some(path.clone()),
+                    None => {}
+                }
+                (k, kc)
+            })
+            .collect();
+        Config { brightness: Some(self.brightness), keys }
+    }
 }
 
 pub struct Shared {
@@ -25,7 +54,7 @@ impl Shared {
     pub fn new() -> Self {
         let (events, _) = broadcast::channel(64);
         Self {
-            inner: Mutex::new(Inner { brightness: 50, ..Default::default() }),
+            inner: Mutex::new(Inner { brightness: DEFAULT_BRIGHTNESS, keys: BTreeMap::new(), device: None }),
             events,
         }
     }
@@ -34,4 +63,83 @@ impl Shared {
 pub fn solid(r: u8, g: u8, b: u8) -> DynamicImage {
     // The driver resizes to the key size, so a tiny image is enough.
     DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, image::Rgb([r, g, b])))
+}
+
+pub fn load_source(source: &KeySource) -> Result<DynamicImage> {
+    match source {
+        KeySource::Color { r, g, b } => Ok(solid(*r, *g, *b)),
+        KeySource::Image { path } => {
+            ensure!(path.is_absolute(), "image path must be absolute");
+            image::open(path).with_context(|| format!("loading {}", path.display()))
+        }
+    }
+}
+
+/// Validate `config` and load every image it needs. Blocking (reads files).
+/// Nothing is changed on failure, so a bad config can never half-apply.
+pub fn build_keys(config: &Config) -> Result<BTreeMap<u8, KeyState>> {
+    config.validate()?;
+    let mut keys = BTreeMap::new();
+    for (&k, kc) in &config.keys {
+        let source = kc.source();
+        let image = source.as_ref().map(load_source).transpose().with_context(|| format!("key {k}"))?;
+        keys.insert(k, KeyState { source, image, press: kc.press.clone() });
+    }
+    Ok(keys)
+}
+
+/// Human-readable difference between two normalised configs.
+pub fn diff(old: &Config, new: &Config) -> Vec<String> {
+    fn desc(k: &KeyConfig) -> String {
+        let mut parts = vec![];
+        if let Some(c) = &k.color {
+            parts.push(format!("color {c}"));
+        }
+        if let Some(i) = &k.image {
+            parts.push(format!("image {}", i.display()));
+        }
+        if let Some(p) = &k.press {
+            parts.push(format!("press {}", p.join(" ")));
+        }
+        if parts.is_empty() { "blank".into() } else { parts.join(", ") }
+    }
+
+    let mut out = vec![];
+    if old.brightness != new.brightness {
+        out.push(format!(
+            "brightness: {} -> {}",
+            old.effective_brightness(),
+            new.effective_brightness()
+        ));
+    }
+    let all: std::collections::BTreeSet<_> = old.keys.keys().chain(new.keys.keys()).copied().collect();
+    for k in all {
+        match (old.keys.get(&k), new.keys.get(&k)) {
+            (None, Some(n)) => out.push(format!("key {k}: added ({})", desc(n))),
+            (Some(_), None) => out.push(format!("key {k}: removed")),
+            (Some(o), Some(n)) if o != n => out.push(format!("key {k}: {} -> {}", desc(o), desc(n))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Remember the applied config so a daemon restart comes back the same.
+pub fn persist(config: &Config) -> Result<()> {
+    let path = streamctl_core::saved_config_path()?;
+    let dir = path.parent().context("no parent dir")?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, config.to_toml())?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn load_saved() -> Result<Option<(u8, BTreeMap<u8, KeyState>)>> {
+    let path = streamctl_core::saved_config_path()?;
+    if !Path::new(&path).exists() {
+        return Ok(None);
+    }
+    let config = Config::from_toml(&std::fs::read_to_string(&path)?)?;
+    Ok(Some((config.effective_brightness(), build_keys(&config)?)))
 }

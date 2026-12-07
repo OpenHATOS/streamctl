@@ -7,6 +7,9 @@
 
 use std::path::PathBuf;
 
+mod config;
+pub use config::{parse_color, Config, ConfigError, KeyConfig, DEFAULT_BRIGHTNESS};
+
 use serde::{Deserialize, Serialize};
 
 /// File name of the control socket inside `$XDG_RUNTIME_DIR`.
@@ -20,6 +23,8 @@ pub enum Error {
     Protocol(#[from] serde_json::Error),
     #[error("XDG_RUNTIME_DIR is not set")]
     NoRuntimeDir,
+    #[error("neither XDG_STATE_HOME nor HOME is set")]
+    NoStateDir,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -28,6 +33,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub fn socket_path() -> Result<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or(Error::NoRuntimeDir)?;
     Ok(PathBuf::from(dir).join(SOCKET_NAME))
+}
+
+/// File where the daemon remembers the last applied config across restarts.
+pub fn saved_config_path() -> Result<PathBuf> {
+    let base = match std::env::var_os("XDG_STATE_HOME") {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or(Error::NoStateDir)?).join(".local/state"),
+    };
+    Ok(base.join("streamctl").join("config.toml"))
 }
 
 /// What to draw on a key.
@@ -49,6 +63,10 @@ pub enum Request {
     SetKey { key: u8, source: KeySource },
     ClearKey { key: u8 },
     ClearAll,
+    /// Replace the whole deck setup with this config (paths already absolute).
+    Apply { config: Config },
+    /// Return the config the daemon is currently running.
+    GetConfig,
     /// Turn this connection into an event stream.
     Subscribe,
 }
@@ -79,6 +97,9 @@ pub enum Event {
 pub enum Response {
     Status { version: String, device: Option<DeviceInfo> },
     Ok,
+    /// Result of [`Request::Apply`]: human-readable list of what changed.
+    Applied { changes: Vec<String> },
+    Config { config: Config },
     Error { message: String },
     Event(Event),
 }
@@ -92,6 +113,14 @@ mod tests {
         let req = Request::SetKey { key: 2, source: KeySource::Color { r: 1, g: 2, b: 3 } };
         let json = serde_json::to_string(&req).unwrap();
         assert_eq!(json, r#"{"type":"set_key","key":2,"source":{"kind":"color","r":1,"g":2,"b":3}}"#);
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+    }
+
+    #[test]
+    fn apply_request_roundtrip() {
+        let config = Config::from_toml("[keys.3]\ncolor = \"#010203\"").unwrap();
+        let req = Request::Apply { config };
+        let json = serde_json::to_string(&req).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
     }
 

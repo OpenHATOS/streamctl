@@ -17,6 +17,16 @@ async fn main() -> Result<()> {
         .init();
 
     let shared = Arc::new(state::Shared::new());
+    match state::load_saved() {
+        Ok(Some((brightness, keys))) => {
+            info!("restored last applied config");
+            let mut inner = shared.inner.lock().await;
+            inner.brightness = brightness;
+            inner.keys = keys;
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("ignoring saved config: {e:#}"),
+    }
     let socket = streamctl_core::socket_path()?;
 
     let manager = tokio::spawn(device::run(shared.clone()));
