@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 mod config;
-pub use config::{parse_color, Config, ConfigError, KeyConfig, DEFAULT_BRIGHTNESS};
+pub use config::{parse_color, Config, ConfigError, KeyConfig, DEFAULT_BRIGHTNESS, DEFAULT_LONG_PRESS_MS};
 
 use serde::{Deserialize, Serialize};
 

@@ -8,10 +8,13 @@ brightness = 70
 color = "#1d4ed8"
 press = ["sh", "-c", 'cur=$(wmctrl -d | awk "\$2==\"*\"{print \$1}"); [ "$cur" -gt 0 ] && wmctrl -s $((cur-1))']
 
-# Top middle: home, the first workspace
+# Top middle: tap = home (first workspace).
+# Hold = quit Brave if it is running (SIGTERM to the main process, which
+# Chromium treats as a normal quit), then go home either way.
 [keys.1]
 color = "#15803d"
 press = ["wmctrl", "-s", "0"]
+long_press = ["sh", "-c", 'for p in $(pgrep -f "^/opt/brave.com/brave/brave"); do tr "\0" " " < /proc/$p/cmdline | grep -q -- "--type=" || kill -TERM $p; done; wmctrl -s 0']
 
 # Top right: one workspace to the right (stops at the last)
 [keys.2]
