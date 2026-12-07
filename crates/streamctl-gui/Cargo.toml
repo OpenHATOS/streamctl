@@ -1,0 +1,15 @@
+[package]
+name = "streamctl-gui"
+description = "streamctl iced GUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+streamctl-core.workspace = true
+iced.workspace = true

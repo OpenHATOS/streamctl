@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/OpenHATOS/streamctl"
+rust-version = "1.80"
+
+[workspace.dependencies]
+streamctl-core = { path = "crates/streamctl-core" }
+
+anyhow = "1"
+elgato-streamdeck = { version = "0.14", features = ["async"] }
+clap = { version = "4", features = ["derive"] }
+iced = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "io-util", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+strip = true
