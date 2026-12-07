@@ -1,0 +1,20 @@
+# Example streamctl config. Apply with:  streamctl apply streamctl.example.toml
+# Edit-and-see loop:                     streamctl apply --watch streamctl.example.toml
+#
+# This file is the whole truth: anything not listed here is blank.
+# Keys are numbered from 0, left to right, top to bottom (Mini: 0 1 2 / 3 4 5).
+
+brightness = 70            # 0-100, default 50
+
+[keys.0]
+color = "#d62828"
+press = ["notify-send", "streamctl", "key 0 pressed"]   # run directly, no shell
+
+[keys.1]
+color = "#f77f00"
+
+[keys.2]
+color = "#2a9d8f"
+
+# [keys.3]
+# image = "icons/mic.png"   # PNG/JPEG/BMP, relative to this file

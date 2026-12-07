@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use streamctl_core::{KeySource, Request, Response};
+use streamctl_core::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tracing::{debug, info, warn};
 
-use crate::state::{solid, Shared};
+use crate::state::{build_keys, diff, load_source, persist, KeyState, Shared};
 
 pub async fn run(shared: Arc<Shared>, path: PathBuf) -> Result<()> {
     if path.exists() {
@@ -88,6 +88,35 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
                 device: inner.device.as_ref().map(|(_, i)| i.clone()),
             })
         }
+        Request::GetConfig => return Ok(Response::Config { config: inner.config() }),
+        Request::Apply { config } => {
+            if let Some((_, info)) = &inner.device {
+                if let Some((&k, _)) = config.keys.iter().find(|(&k, _)| k >= info.key_count) {
+                    anyhow::bail!("key {k} out of range (deck has {})", info.key_count);
+                }
+            }
+            let keys = tokio::task::spawn_blocking({
+                let config = config.clone();
+                move || build_keys(&config)
+            })
+            .await??;
+
+            let old = inner.config();
+            inner.brightness = config.effective_brightness();
+            inner.keys = keys;
+            let new = inner.config();
+
+            if let Some((dev, _)) = &inner.device {
+                dev.set_brightness(inner.brightness).await?;
+                dev.clear_all_button_images().await?;
+                crate::device::draw_keys(dev, &inner).await?;
+                dev.flush().await?;
+            }
+            if let Err(e) = persist(&new) {
+                tracing::warn!("could not save config: {e:#}");
+            }
+            return Ok(Response::Applied { changes: diff(&old, &new) });
+        }
         Request::Subscribe => unreachable!("handled by the connection loop"),
         Request::SetBrightness { percent } => {
             anyhow::ensure!(percent <= 100, "brightness must be 0-100");
@@ -98,14 +127,10 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
         }
         Request::SetKey { key, source } => {
             check_key(&inner, key)?;
-            let img = match source {
-                KeySource::Color { r, g, b } => solid(r, g, b),
-                KeySource::Image { path } => {
-                    anyhow::ensure!(path.is_absolute(), "image path must be absolute");
-                    tokio::task::spawn_blocking(move || image::open(&path)).await??
-                }
-            };
-            inner.keys.insert(key, img.clone());
+            let (img, source) = tokio::task::spawn_blocking(move || load_source(&source).map(|i| (i, source))).await??;
+            let entry = inner.keys.entry(key).or_insert_with(KeyState::default);
+            entry.source = Some(source);
+            entry.image = Some(img.clone());
             if let Some((dev, _)) = &inner.device {
                 dev.set_button_image(key, img).await?;
                 dev.flush().await?;

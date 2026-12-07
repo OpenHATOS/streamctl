@@ -1,0 +1,206 @@
+//! The declarative configuration: what the deck should look like and do.
+//!
+//! ```toml
+//! brightness = 70
+//!
+//! [keys.0]
+//! color = "#ff0000"
+//! press = ["notify-send", "hello"]
+//!
+//! [keys.1]
+//! image = "icons/mic.png"   # relative to this file
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::KeySource;
+
+pub const DEFAULT_BRIGHTNESS: u8 = 50;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// 0-100. Defaults to 50 when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<u8>,
+    /// Key index (0-based, left to right, top to bottom) to its settings.
+    /// Keys not listed here are blank.
+    #[serde(default, deserialize_with = "key_map")]
+    pub keys: BTreeMap<u8, KeyConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyConfig {
+    /// Solid colour as `#rrggbb`. Mutually exclusive with `image`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Image file (PNG/JPEG/BMP). Relative paths are relative to the config file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PathBuf>,
+    /// Command to run when the key is pressed: program followed by arguments.
+    /// It is executed directly, not through a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<Vec<String>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("key {key}: {msg}")]
+    Key { key: u8, msg: String },
+    #[error("brightness must be 0-100, got {0}")]
+    Brightness(u8),
+}
+
+/// Map keys arrive as strings in JSON (and inside tagged enums), so accept
+/// both and parse them to key indexes ourselves.
+fn key_map<'de, D>(d: D) -> Result<BTreeMap<u8, KeyConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, KeyConfig>::deserialize(d)?;
+    raw.into_iter()
+        .map(|(k, v)| {
+            k.parse::<u8>()
+                .map(|k| (k, v))
+                .map_err(|_| serde::de::Error::custom(format!("key index {k:?} is not a number 0-255")))
+        })
+        .collect()
+}
+
+pub fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+impl KeyConfig {
+    /// What to draw, if anything.
+    pub fn source(&self) -> Option<KeySource> {
+        match (&self.color, &self.image) {
+            (Some(c), _) => parse_color(c).map(|(r, g, b)| KeySource::Color { r, g, b }),
+            (None, Some(path)) => Some(KeySource::Image { path: path.clone() }),
+            (None, None) => None,
+        }
+    }
+}
+
+impl Config {
+    /// Parse and validate TOML text. Image paths are left as written; call
+    /// [`Config::resolve_paths`] before sending to the daemon.
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("config is always serialisable")
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if let Some(b) = self.brightness {
+            if b > 100 {
+                return Err(ConfigError::Brightness(b));
+            }
+        }
+        for (&key, k) in &self.keys {
+            let err = |msg: &str| ConfigError::Key { key, msg: msg.into() };
+            if k.color.is_some() && k.image.is_some() {
+                return Err(err("set either `color` or `image`, not both"));
+            }
+            if let Some(c) = &k.color {
+                if parse_color(c).is_none() {
+                    return Err(err(&format!("invalid colour {c:?}, expected \"#rrggbb\"")));
+                }
+            }
+            if let Some(p) = &k.press {
+                if p.is_empty() || p[0].is_empty() {
+                    return Err(err("`press` needs a program name as its first element"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Make image paths absolute, relative to `base` (the config's directory).
+    pub fn resolve_paths(&mut self, base: &Path) {
+        for k in self.keys.values_mut() {
+            if let Some(p) = &mut k.image {
+                if p.is_relative() {
+                    *p = base.join(&*p);
+                }
+            }
+        }
+    }
+
+    /// Every file this config reads, for `--watch`.
+    pub fn image_paths(&self) -> impl Iterator<Item = &Path> {
+        self.keys.values().filter_map(|k| k.image.as_deref())
+    }
+
+    pub fn effective_brightness(&self) -> u8 {
+        self.brightness.unwrap_or(DEFAULT_BRIGHTNESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r##"
+brightness = 70
+
+[keys.0]
+color = "#ff0000"
+press = ["notify-send", "hi"]
+
+[keys.5]
+image = "icons/a.png"
+"##;
+
+    #[test]
+    fn parses_sample() {
+        let c = Config::from_toml(SAMPLE).unwrap();
+        assert_eq!(c.brightness, Some(70));
+        assert_eq!(c.keys[&0].source(), Some(KeySource::Color { r: 255, g: 0, b: 0 }));
+        assert_eq!(c.keys[&5].image.as_deref(), Some(Path::new("icons/a.png")));
+    }
+
+    #[test]
+    fn toml_roundtrip() {
+        let c = Config::from_toml(SAMPLE).unwrap();
+        assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
+    }
+
+    #[test]
+    fn json_roundtrip() {
+        let c = Config::from_toml(SAMPLE).unwrap();
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&j).unwrap(), c);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(Config::from_toml("brightnes = 1").is_err()); // typo'd field
+        assert!(Config::from_toml("brightness = 101").is_err());
+        assert!(Config::from_toml("[keys.0]\ncolor = \"red\"").is_err());
+        assert!(Config::from_toml("[keys.0]\ncolor = \"#000000\"\nimage = \"a.png\"").is_err());
+        assert!(Config::from_toml("[keys.0]\npress = []").is_err());
+    }
+
+    #[test]
+    fn resolves_relative_paths() {
+        let mut c = Config::from_toml(SAMPLE).unwrap();
+        c.resolve_paths(Path::new("/etc/deck"));
+        assert_eq!(c.keys[&5].image.as_deref(), Some(Path::new("/etc/deck/icons/a.png")));
+    }
+}

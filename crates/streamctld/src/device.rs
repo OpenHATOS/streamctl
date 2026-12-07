@@ -67,7 +67,10 @@ async fn session(shared: &Shared, dev: AsyncStreamDeck, serial: String) {
             Ok(updates) => {
                 for u in updates {
                     let ev = match u {
-                        DeviceStateUpdate::ButtonDown(key) => Event::ButtonDown { key },
+                        DeviceStateUpdate::ButtonDown(key) => {
+                            run_press(shared, key).await;
+                            Event::ButtonDown { key }
+                        }
                         DeviceStateUpdate::ButtonUp(key) => Event::ButtonUp { key },
                         _ => continue,
                     };
@@ -89,9 +92,40 @@ async fn session(shared: &Shared, dev: AsyncStreamDeck, serial: String) {
 async fn restore(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Result<(), elgato_streamdeck::StreamDeckError> {
     dev.set_brightness(inner.brightness).await?;
     dev.clear_all_button_images().await?;
-    for (key, img) in &inner.keys {
-        dev.set_button_image(*key, img.clone()).await?;
-    }
+    draw_keys(dev, inner).await?;
     dev.flush().await
+}
+
+/// Draw every key image (no flush).
+pub async fn draw_keys(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Result<(), elgato_streamdeck::StreamDeckError> {
+    for (key, state) in &inner.keys {
+        if let Some(img) = &state.image {
+            dev.set_button_image(*key, img.clone()).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Run a key's `press` command, detached, without a shell.
+async fn run_press(shared: &Shared, key: u8) {
+    let argv = shared.inner.lock().await.keys.get(&key).and_then(|k| k.press.clone());
+    let Some(argv) = argv else { return };
+    info!(key, ?argv, "running press command");
+    match tokio::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                match child.wait().await {
+                    Ok(st) if !st.success() => warn!(key, "press command exited with {st}"),
+                    Err(e) => warn!(key, "press command failed: {e}"),
+                    _ => {}
+                }
+            });
+        }
+        Err(e) => warn!(key, "cannot run {:?}: {e}", argv[0]),
+    }
 }
 
