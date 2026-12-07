@@ -13,6 +13,8 @@ pub struct KeyState {
     pub source: Option<KeySource>,
     pub image: Option<DynamicImage>,
     pub press: Option<Vec<String>>,
+    pub long_press: Option<Vec<String>>,
+    pub long_press_ms: Option<u32>,
 }
 
 /// Everything the daemon knows. Lives behind one lock so that applying a
@@ -32,7 +34,12 @@ impl Inner {
             .keys
             .iter()
             .map(|(&k, s)| {
-                let mut kc = KeyConfig { press: s.press.clone(), ..Default::default() };
+                let mut kc = KeyConfig {
+                    press: s.press.clone(),
+                    long_press: s.long_press.clone(),
+                    long_press_ms: s.long_press_ms,
+                    ..Default::default()
+                };
                 match &s.source {
                     Some(KeySource::Color { r, g, b }) => kc.color = Some(format!("#{r:02x}{g:02x}{b:02x}")),
                     Some(KeySource::Image { path }) => kc.image = Some(path.clone()),
@@ -83,7 +90,13 @@ pub fn build_keys(config: &Config) -> Result<BTreeMap<u8, KeyState>> {
     for (&k, kc) in &config.keys {
         let source = kc.source();
         let image = source.as_ref().map(load_source).transpose().with_context(|| format!("key {k}"))?;
-        keys.insert(k, KeyState { source, image, press: kc.press.clone() });
+        keys.insert(k, KeyState {
+                source,
+                image,
+                press: kc.press.clone(),
+                long_press: kc.long_press.clone(),
+                long_press_ms: kc.long_press_ms,
+            });
     }
     Ok(keys)
 }
@@ -100,6 +113,9 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
         }
         if let Some(p) = &k.press {
             parts.push(format!("press {}", p.join(" ")));
+        }
+        if let Some(p) = &k.long_press {
+            parts.push(format!("long_press {}", p.join(" ")));
         }
         if parts.is_empty() { "blank".into() } else { parts.join(", ") }
     }

@@ -45,7 +45,16 @@ pub struct KeyConfig {
     /// It is executed directly, not through a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press: Option<Vec<String>>,
+    /// Command to run when the key is held. When set, `press` runs on release
+    /// of a short press instead of on the initial touch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_press: Option<Vec<String>>,
+    /// How long to hold for `long_press`, in milliseconds. Default 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_press_ms: Option<u32>,
 }
+
+pub const DEFAULT_LONG_PRESS_MS: u32 = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -122,9 +131,19 @@ impl Config {
                     return Err(err(&format!("invalid colour {c:?}, expected \"#rrggbb\"")));
                 }
             }
-            if let Some(p) = &k.press {
-                if p.is_empty() || p[0].is_empty() {
-                    return Err(err("`press` needs a program name as its first element"));
+            for (name, cmd) in [("press", &k.press), ("long_press", &k.long_press)] {
+                if let Some(p) = cmd {
+                    if p.is_empty() || p[0].is_empty() {
+                        return Err(err(&format!("`{name}` needs a program name as its first element")));
+                    }
+                }
+            }
+            if let Some(ms) = k.long_press_ms {
+                if k.long_press.is_none() {
+                    return Err(err("`long_press_ms` is set but `long_press` is not"));
+                }
+                if !(50..=10_000).contains(&ms) {
+                    return Err(err("`long_press_ms` must be between 50 and 10000"));
                 }
             }
         }
@@ -195,6 +214,10 @@ image = "icons/a.png"
         assert!(Config::from_toml("[keys.0]\ncolor = \"red\"").is_err());
         assert!(Config::from_toml("[keys.0]\ncolor = \"#000000\"\nimage = \"a.png\"").is_err());
         assert!(Config::from_toml("[keys.0]\npress = []").is_err());
+        assert!(Config::from_toml("[keys.0]\nlong_press = []").is_err());
+        assert!(Config::from_toml("[keys.0]\nlong_press_ms = 500").is_err());
+        assert!(Config::from_toml("[keys.0]\nlong_press = [\"x\"]\nlong_press_ms = 5").is_err());
+        assert!(Config::from_toml("[keys.0]\nlong_press = [\"x\"]\nlong_press_ms = 800").is_ok());
     }
 
     #[test]

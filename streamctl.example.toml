@@ -10,8 +10,13 @@ brightness = 70            # 0-100, default 50
 color = "#d62828"
 press = ["notify-send", "streamctl", "key 0 pressed"]   # run directly, no shell
 
+# Long press: `press` then runs on a quick tap (on release), and holding
+# for 500 ms fires `long_press` instead. Change the time with long_press_ms.
 [keys.1]
 color = "#f77f00"
+press = ["notify-send", "streamctl", "tap"]
+long_press = ["notify-send", "streamctl", "held"]
+long_press_ms = 600
 
 [keys.2]
 color = "#2a9d8f"
