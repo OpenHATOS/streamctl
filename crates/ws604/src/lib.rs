@@ -7,9 +7,11 @@
 mod button;
 mod client;
 mod forms;
+mod plugin;
 
 pub use button::Button;
 pub use client::Ws604Client;
+pub use plugin::{factory, Ws604Plugin, NAME};
 pub use forms::{alarm_setup, clock_setup, default_setup, Alarm, AlarmMode, Presets};
 
 #[derive(Debug, thiserror::Error)]
