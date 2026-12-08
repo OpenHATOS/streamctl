@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use elgato_streamdeck::AsyncStreamDeck;
@@ -169,14 +169,52 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
     out
 }
 
+/// Copy `src` into the cache, named by a hash of its contents so identical
+/// files share one copy and an edited file gets a new name. Returns the cached path.
+fn cache_file(cache: &Path, src: &Path) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(src).with_context(|| format!("reading {}", src.display()))?;
+    let hash: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let name = match src.extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("{hash}.{}", ext.to_ascii_lowercase()),
+        None => hash,
+    };
+    let dest = cache.join(name);
+    if !dest.exists() {
+        let tmp = dest.with_extension("tmp");
+        std::fs::write(&tmp, &bytes)?;
+        std::fs::rename(&tmp, &dest)?;
+    }
+    Ok(dest)
+}
+
 /// Remember the applied config so a daemon restart comes back the same.
+///
+/// Images are copied into the cache and the saved config points at the
+/// copies; cache files the saved config no longer uses are deleted.
 pub fn persist(config: &Config) -> Result<()> {
+    let dir = streamctl_core::state_dir()?;
+    let cache = streamctl_core::cache_dir()?;
+    std::fs::create_dir_all(&cache)?;
+
+    let mut saved = config.clone();
+    for (k, kc) in saved.keys.iter_mut() {
+        if let Some(img) = &kc.image {
+            kc.image = Some(cache_file(&cache, img).with_context(|| format!("key {k}"))?);
+        }
+    }
+
     let path = streamctl_core::saved_config_path()?;
-    let dir = path.parent().context("no parent dir")?;
-    std::fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, config.to_toml())?;
+    let tmp = dir.join("config.toml.tmp");
+    std::fs::write(&tmp, saved.to_toml())?;
     std::fs::rename(&tmp, &path)?;
+
+    let keep: std::collections::HashSet<_> = saved.image_paths().map(Path::to_path_buf).collect();
+    for entry in std::fs::read_dir(&cache)?.flatten() {
+        if !keep.contains(&entry.path()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
     Ok(())
 }
 

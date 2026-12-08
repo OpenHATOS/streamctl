@@ -40,13 +40,24 @@ pub fn socket_path() -> Result<PathBuf> {
     Ok(PathBuf::from(dir).join(SOCKET_NAME))
 }
 
-/// File where the daemon remembers the last applied config across restarts.
-pub fn saved_config_path() -> Result<PathBuf> {
+/// The daemon's state directory (`$XDG_STATE_HOME/streamctl`).
+pub fn state_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_STATE_HOME") {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(std::env::var_os("HOME").ok_or(Error::NoStateDir)?).join(".local/state"),
     };
-    Ok(base.join("streamctl").join("config.toml"))
+    Ok(base.join("streamctl"))
+}
+
+/// File where the daemon remembers the last applied config across restarts.
+pub fn saved_config_path() -> Result<PathBuf> {
+    Ok(state_dir()?.join("config.toml"))
+}
+
+/// Where the daemon keeps copies of files the saved config refers to, so a
+/// restart does not depend on the originals still being where they were.
+pub fn cache_dir() -> Result<PathBuf> {
+    Ok(state_dir()?.join("cache"))
 }
 
 /// What to draw on a key.
