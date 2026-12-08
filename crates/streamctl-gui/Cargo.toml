@@ -13,3 +13,8 @@ workspace = true
 [dependencies]
 streamctl-core.workspace = true
 iced.workspace = true
+tracing.workspace = true
+streamctl-telemetry.workspace = true
+
+[dev-dependencies]
+streamctl-telemetry = { workspace = true, features = ["testing"] }
