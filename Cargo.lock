@@ -3877,7 +3877,9 @@ dependencies = [
  "clap",
  "serde_json",
  "streamctl-core",
+ "streamctl-telemetry",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
