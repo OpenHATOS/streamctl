@@ -22,6 +22,7 @@ iced = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 thiserror = "2"
 toml = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "net", "io-util", "sync", "time"] }

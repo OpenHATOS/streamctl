@@ -114,8 +114,11 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
                 crate::device::draw_keys(dev, &inner).await?;
                 dev.flush().await?;
             }
-            if let Err(e) = persist(&new) {
-                tracing::warn!("could not save config: {e:#}");
+            let to_save = new.clone();
+            match tokio::task::spawn_blocking(move || persist(&to_save)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!("could not save config: {e:#}"),
+                Err(e) => tracing::warn!("could not save config: {e}"),
             }
             return Ok(Response::Applied { changes: diff(&old, &new) });
         }
