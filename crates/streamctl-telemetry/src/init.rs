@@ -135,7 +135,7 @@ fn exportable(meta: &tracing::Metadata<'_>) -> bool {
 /// reports (a collector that is down) stay off stderr so they cannot garble the
 /// CLI's output; set `RUST_LOG=opentelemetry_sdk=warn` to see them.
 fn default_filter(service: &str) -> String {
-    let base = if service == "streamctld" { "streamctld=info,ws604=info,warn" } else { "warn" };
+    let base = if service == "streamctld" { "streamctld=info" } else { "warn" };
     format!("{base},opentelemetry=off,opentelemetry_sdk=off,opentelemetry_otlp=off,opentelemetry_http=off")
 }
 
@@ -212,7 +212,8 @@ mod tests {
             let f = default_filter(svc);
             assert!(f.contains("opentelemetry_sdk=off") && f.contains("opentelemetry_otlp=off"), "{f}");
         }
-        assert!(default_filter("streamctld").starts_with("streamctld=info"));
+        assert!(default_filter("streamctld").starts_with("streamctld=info,"));
+        assert!(!default_filter("streamctld").contains("ws604"), "stderr filter should match the old daemon default");
         assert!(default_filter("streamctl").starts_with("warn"));
     }
 

@@ -11,7 +11,6 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-streamctl-core.workspace = true
 iced.workspace = true
 tracing.workspace = true
 streamctl-telemetry.workspace = true

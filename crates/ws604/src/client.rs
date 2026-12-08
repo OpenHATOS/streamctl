@@ -144,17 +144,13 @@ impl Ws604Client {
     }
 }
 
-/// Record how a request ended on its span; failures also log one warning
-/// (the error text names no host).
+/// Record how a request ended on its span. The daemon logs the failure once.
 fn finish(span: &Span, result: &Result<(), Error>) {
     match result {
         Ok(()) => span.record("outcome", "ok"),
         Err(Error::Timeout) => span.record("outcome", "timeout"),
         Err(_) => span.record("outcome", "error"),
     };
-    if let Err(e) = result {
-        span.in_scope(|| tracing::warn!("ws604 request failed: {e}"));
-    }
 }
 
 #[cfg(test)]
@@ -347,7 +343,7 @@ mod tests {
         assert_eq!(Capture::span_attr(&spans[0], "http.status_code").as_deref(), Some("500"));
         assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("error"));
         assert_eq!(Capture::span_attr(&spans[0], "operation").as_deref(), Some("set_presets"));
-        assert!(cap.log_bodies().iter().any(|b| b.contains("ws604 request failed")));
+        assert!(!cap.log_bodies().iter().any(|b| b.contains("ws604 request failed")), "the daemon reports the failure once");
         assert!(!cap.all_text().contains("127.0.0.1"));
     }
 
