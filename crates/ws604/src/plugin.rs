@@ -217,6 +217,7 @@ impl Plugin for Ws604Plugin {
 mod tests {
     use super::*;
     use serde_json::json;
+    use streamctl_telemetry::testing::capture;
     use tokio::net::TcpListener;
 
     fn args(v: serde_json::Value) -> Args {
@@ -266,6 +267,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopwatch_enters_once_then_toggles() {
+        let _cap = capture();
         let (port, frames) = ws_mock().await;
         let p = plugin(port);
         p.invoke("stopwatch", &stopwatch_args()).await.unwrap();
@@ -277,6 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn clock_mode_resets_the_latch() {
+        let _cap = capture();
         let (port, frames) = ws_mock().await;
         let p = plugin(port);
         p.invoke("stopwatch", &stopwatch_args()).await.unwrap();
@@ -287,6 +290,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_enter_leaves_latch_unset() {
+        let _cap = capture();
         let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_port = dead.local_addr().unwrap().port();
         drop(dead);
@@ -297,6 +301,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_stopwatch_presses_serialise() {
+        let _cap = capture();
         let (port, frames) = ws_mock().await;
         let p = plugin(port);
         let a = stopwatch_args();

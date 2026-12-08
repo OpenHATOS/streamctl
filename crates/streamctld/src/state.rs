@@ -97,8 +97,12 @@ pub fn load_source(source: &KeySource) -> Result<DynamicImage> {
 /// Nothing is changed on failure, so a bad config can never half-apply.
 pub fn build_keys(config: &Config) -> Result<Built> {
     config.validate()?;
-    let plugins = plugins::build(config)?;
-    plugins::check_keys(config, &plugins)?;
+    let plugins = tracing::info_span!("plugins.build").in_scope(|| -> Result<_> {
+        let plugins = plugins::build(config)?;
+        plugins::check_keys(config, &plugins)?;
+        Ok(plugins)
+    })?;
+    let _keys_span = tracing::info_span!("keys.build").entered();
     let mut keys = BTreeMap::new();
     for (&k, kc) in &config.keys {
         let source = kc.source();
@@ -233,6 +237,7 @@ mod tests {
 
     #[test]
     fn plugin_config_survives_build_and_save() {
+        let _cap = streamctl_telemetry::testing::capture(); // build_keys makes spans
         let toml = r#"
 [plugins.ws604]
 host = "clock.example"

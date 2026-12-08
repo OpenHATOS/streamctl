@@ -19,5 +19,9 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+opentelemetry.workspace = true
+streamctl-telemetry.workspace = true
 ws604.workspace = true
+
+[dev-dependencies]
+streamctl-telemetry = { workspace = true, features = ["testing"] }

@@ -215,6 +215,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_button_sends_hash_code_frame() {
+        let _cap = capture(); // other tests' spans must not leak in
         let (port, rx) = ws_mock().await;
         let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::ZERO);
         c.send_button(Button::PlayPause).await.unwrap();
@@ -223,6 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn connection_stays_open_after_the_frame() {
+        let _cap = capture(); // other tests' spans must not leak in
         use futures_util::StreamExt;
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -242,6 +244,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_buttons_uses_one_connection_in_order() {
+        let _cap = capture(); // other tests' spans must not leak in
         use futures_util::StreamExt;
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -264,6 +267,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_time_posts_the_form() {
+        let _cap = capture(); // other tests' spans must not leak in
         let (port, rx) = http_mock("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
         let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(port, 1);
         let t = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap().and_hms_opt(9, 5, 3).unwrap();
@@ -278,6 +282,7 @@ mod tests {
 
     #[tokio::test]
     async fn server_error_is_an_error_and_redirect_is_fine() {
+        let _cap = capture(); // other tests' spans must not leak in
         let (port, _rx) = http_mock("HTTP/1.1 500 Oops\r\n\r\n").await;
         let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(port, 1);
         let p = Presets { m2: (1, 1), m3: (1, 1), m4: (1, 1) };
@@ -289,6 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn silent_server_times_out() {
+        let _cap = capture(); // other tests' spans must not leak in
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move {
