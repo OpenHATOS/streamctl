@@ -1,0 +1,25 @@
+[package]
+name = "streamctl-telemetry"
+description = "OpenTelemetry setup shared by the streamctl binaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# In-memory exporters and a capture harness for tests in this and other crates.
+testing = ["opentelemetry_sdk/testing"]
+
+[dependencies]
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry-appender-tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sha2.workspace = true
