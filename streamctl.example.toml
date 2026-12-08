@@ -23,3 +23,25 @@ color = "#2a9d8f"
 
 # [keys.3]
 # image = "icons/mic.png"   # PNG/JPEG/BMP, relative to this file
+
+# Plugins: compiled-in integrations a key can call instead of running a command.
+# The WS-604 wifi clock (plain HTTP, no HTTPS). `host` is a bare name or address.
+# [plugins.ws604]
+# host = "clock.example.com"
+#
+# Stopwatch on one key. A tap enters stopwatch mode the first time (pressing the
+# `enter` buttons), then each tap presses `toggle` (start/pause). Holding presses
+# the `buttons` that return to the normal clock and starts over. The daemon only
+# remembers which mode it put the clock in: a daemon restart, or using the
+# physical remote, makes that guess wrong, and a long press always resyncs it.
+# Find the right button names with:
+#   cargo run -p ws604 --example button -- clock.example.com mode_plus
+#
+# [keys.4]
+# color = "#2a9d8f"
+# press      = { plugin = "ws604", action = "stopwatch",  args = { enter = ["mode_plus"], toggle = "play_pause" } }
+# long_press = { plugin = "ws604", action = "clock_mode", args = { buttons = ["mode_minus"] } }
+#
+# Other ws604 actions: button {name}, buttons {names}, sync_time,
+# set_alarm {mode = "daily", time = "07:30", days = ["mon", "fri"]},
+# set_presets {m2 = [10, 0], m3 = [3, 0], m4 = [1, 0]}.

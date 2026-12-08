@@ -293,6 +293,23 @@ long_press = { plugin = "ws604", action = "sync_time" }
     }
 
     #[test]
+    fn example_config_parses() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../streamctl.example.toml")).unwrap();
+        Config::from_toml(&text).unwrap();
+        // The commented plugin example must also stay valid when enabled.
+        let enabled: String = text
+            .lines()
+            .skip_while(|l| !l.starts_with("# [plugins.ws604]"))
+            .take_while(|l| !l.starts_with("# Other ws604"))
+            .filter_map(|l| l.strip_prefix("# "))
+            .filter(|l| l.starts_with('[') || l.contains(" = "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = Config::from_toml(&enabled).unwrap();
+        assert!(c.plugins.contains_key("ws604") && c.keys.contains_key(&4));
+    }
+
+    #[test]
     fn resolves_relative_paths() {
         let mut c = Config::from_toml(SAMPLE).unwrap();
         c.resolve_paths(Path::new("/etc/deck"));
