@@ -20,3 +20,17 @@ long_press = ["sh", "-c", 'for p in $(pgrep -f "^/opt/brave.com/brave/brave"); d
 [keys.2]
 image = "icons/chevron-right.png"
 press = ["sh", "-c", 'cur=$(wmctrl -d | awk "\$2==\"*\"{print \$1}"); n=$(wmctrl -d | wc -l); [ $((cur+1)) -lt "$n" ] && wmctrl -s $((cur+1))']
+
+# WS-604 wifi clock (plain HTTP). Stopwatch lives on the bottom-middle key.
+[plugins.ws604]
+host = "clock.kerryhatcher.com"
+
+# Bottom middle: stopwatch.
+#  tap  = first tap goes to the clock's mode 6 (MM:SS count-up, zeroed);
+#         each tap after that starts / pauses it.
+#  hold = back to the normal clock. The next tap re-enters mode 6 from zero,
+#         which is also how you reset.
+[keys.4]
+color = "#2a9d8f"
+press = { plugin = "ws604", action = "stopwatch", args = { enter = ["m1", "mode_plus", "mode_plus", "mode_plus", "mode_plus", "mode_plus", "play_pause"], toggle = "play_pause" } }
+long_press = { plugin = "ws604", action = "clock_mode", args = { buttons = ["m1"] } }
