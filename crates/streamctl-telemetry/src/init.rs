@@ -6,11 +6,11 @@ use opentelemetry::KeyValue;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{LogExporter, MetricExporter, SpanExporter};
 use opentelemetry_sdk::logs::SdkLoggerProvider;
-use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
+use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider, Temporality};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::Resource;
-use tracing_subscriber::filter::{filter_fn, EnvFilter};
+use tracing_subscriber::filter::{filter_fn, EnvFilter, FilterExt};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Layer;
@@ -57,20 +57,41 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         let Some(p) = self.providers.take() else { return };
+        // Shut the three down side by side so one slow export cannot eat the
+        // others' share of the time limit.
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            if let Some(t) = &p.tracer {
+        let mut n = 0;
+        if let Some(t) = p.tracer {
+            n += 1;
+            let tx = tx.clone();
+            std::thread::spawn(move || {
                 let _ = t.shutdown_with_timeout(FLUSH_LIMIT);
-            }
-            if let Some(l) = &p.logger {
+                let _ = tx.send(());
+            });
+        }
+        if let Some(l) = p.logger {
+            n += 1;
+            let tx = tx.clone();
+            std::thread::spawn(move || {
                 let _ = l.shutdown_with_timeout(FLUSH_LIMIT);
+                let _ = tx.send(());
+            });
+        }
+        if let Some(m) = p.meter {
+            n += 1;
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let _ = m.shutdown_with_timeout(FLUSH_LIMIT);
+                let _ = tx.send(());
+            });
+        }
+        let deadline = std::time::Instant::now() + FLUSH_LIMIT;
+        for _ in 0..n {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if rx.recv_timeout(left).is_err() {
+                break;
             }
-            if let Some(m) = &p.meter {
-                let _ = m.shutdown();
-            }
-            let _ = tx.send(());
-        });
-        let _ = rx.recv_timeout(FLUSH_LIMIT);
+        }
     }
 }
 
@@ -93,12 +114,21 @@ fn resource_in(service: &'static str, get: &dyn Fn(&str) -> Option<String>) -> R
         .build()
 }
 
-/// Our own crates' events and nothing from the HTTP stack that carries the
-/// telemetry itself (that would feed back into the exporter).
+/// Targets ending `::local` stay on stderr; `::export` ones go only to telemetry.
+/// Targets whose events and spans are exported: our own crates only. Anything
+/// else (iced, wgpu, hidapi, the HTTP stack that carries the telemetry itself)
+/// may carry paths or device details, and exporting it could feed back into the
+/// exporter. A `::local` target is for text that must stay on stderr.
+pub fn target_exportable(target: &str) -> bool {
+    const OURS: [&str; 5] = ["streamctld", "streamctl", "streamctl_gui", "streamctl_telemetry", "ws604"];
+    if target.ends_with("::local") {
+        return false;
+    }
+    OURS.iter().any(|p| target == *p || target.strip_prefix(p).is_some_and(|rest| rest.starts_with("::")))
+}
+
 fn exportable(meta: &tracing::Metadata<'_>) -> bool {
-    let t = meta.target();
-    let noisy = ["opentelemetry", "hyper", "reqwest", "h2", "tower", "tonic", "want", "mio", "tokio_util"];
-    *meta.level() <= tracing::Level::INFO && !noisy.iter().any(|n| t == *n || t.starts_with(&format!("{n}_")) || t.starts_with(&format!("{n}::")))
+    *meta.level() <= tracing::Level::INFO && target_exportable(meta.target())
 }
 
 /// Default stderr filter when `RUST_LOG` is unset. The exporters' own error
@@ -113,7 +143,9 @@ fn default_filter(service: &str) -> String {
 /// spans, logs and metrics. Call once, first thing in `main`, and keep the guard.
 pub fn init(service: &'static str) -> Guard {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter(service)));
-    let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter);
+    // `::export` events are fixed-text twins of a `::local` event: stderr gets
+    // the detailed one, so it should not also print the twin.
+    let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter.and(filter_fn(|m| !m.target().ends_with("::export"))));
 
     if !enabled() {
         let _ = tracing_subscriber::registry().with(fmt).try_init();
@@ -137,7 +169,7 @@ pub fn init(service: &'static str) -> Guard {
             None
         }
     };
-    let meter = match MetricExporter::builder().with_http().build() {
+    let meter = match MetricExporter::builder().with_http().with_temporality(Temporality::Delta).build() {
         Ok(e) => {
             let reader = PeriodicReader::builder(e).with_interval(METRIC_INTERVAL).build();
             Some(SdkMeterProvider::builder().with_reader(reader).with_resource(res).build())
@@ -195,6 +227,16 @@ mod tests {
         let r = resource_in("streamctld", &|k| std::env::var(k).ok());
         std::env::remove_var("OTEL_SERVICE_NAME");
         assert_eq!(name(&r).as_deref(), Some("custom"));
+    }
+
+    #[test]
+    fn only_our_crates_are_exported() {
+        for t in ["streamctld", "streamctld::device", "streamctl", "streamctl_gui", "streamctl_telemetry", "ws604::client"] {
+            assert!(target_exportable(t), "{t}");
+        }
+        for t in ["iced_winit", "wgpu_core::device", "fontdb", "tungstenite::protocol", "hidapi", "opentelemetry_sdk", "streamctld::local", "ws604::local", "streamctldx"] {
+            assert!(!target_exportable(t), "{t}");
+        }
     }
 
     #[test]

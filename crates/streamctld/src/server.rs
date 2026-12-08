@@ -27,7 +27,8 @@ pub async fn run(shared: Arc<Shared>, path: PathBuf) -> Result<()> {
     }
     let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    info!(socket = %path.display(), "listening");
+    info!(target: "streamctld::local", socket = %path.display(), "listening");
+    info!(target: "streamctld::export", "listening");
 
     loop {
         let (stream, _) = listener.accept().await?;
@@ -217,8 +218,8 @@ async fn apply_config(inner: &mut crate::state::Inner, config: streamctl_core::C
     let persist_span = info_span!("config.persist");
     match tokio::task::spawn_blocking(move || persist_span.in_scope(|| persist(&to_save))).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => tracing::warn!("could not save config: {e:#}"),
-        Err(e) => tracing::warn!("could not save config: {e}"),
+        Ok(Err(e)) => crate::state::report_config_error("could not save config", &e),
+        Err(e) => crate::state::report_config_error("could not save config", &e),
     }
     let changes = diff(&old, &new);
     // The change text names commands, so only its size goes to telemetry.

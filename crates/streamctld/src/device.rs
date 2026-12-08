@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use elgato_streamdeck::asynchronous::{list_devices_async, refresh_device_list_async};
 use elgato_streamdeck::{new_hidapi, AsyncStreamDeck, DeviceStateUpdate};
-use streamctl_core::{DeviceInfo, Event, KeyAction, Plugin, PluginCall, DEFAULT_LONG_PRESS_MS};
+use streamctl_core::{DeviceInfo, Event, KeyAction, Plugin, PluginCall, PluginError, DEFAULT_LONG_PRESS_MS};
 use opentelemetry::KeyValue;
 use streamctl_telemetry::{hash_serial, metrics};
 use tokio::task::JoinHandle;
@@ -147,10 +147,16 @@ pub async fn draw_keys(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Re
     Ok(())
 }
 
+/// The program's file name, not its path: paths name users and directories.
+fn program_name(argv0: &str) -> String {
+    std::path::Path::new(argv0).file_name().map_or_else(|| argv0.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Run a command detached, without a shell.
 fn spawn_command(key: u8, what: &str, argv: &[String]) {
     // Program name only: arguments can hold secrets and must not reach telemetry.
-    info!(key, what, program = %argv[0], "running command");
+    let program = program_name(&argv[0]);
+    info!(key, what, program = %program, "running command");
     match tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(std::process::Stdio::null())
@@ -166,7 +172,7 @@ fn spawn_command(key: u8, what: &str, argv: &[String]) {
                 }
             });
         }
-        Err(e) => warn!(key, "cannot run {:?}: {e}", argv[0]),
+        Err(e) => warn!(key, "cannot run {program:?}: {}", e.kind()),
     }
 }
 
@@ -184,7 +190,7 @@ fn run_action_with(key: u8, what: &str, action: &KeyAction, plugins: &Registry, 
         KeyAction::Command(_) => ("command", "", ""),
         KeyAction::Plugin(c) => ("plugin", c.plugin.as_str(), c.action.as_str()),
     };
-    let span = info_span!("key.press", key, kind, action_kind, plugin = plugin_name, plugin.action = plugin_action, command.program = Empty);
+    let span = info_span!(parent: None, "key.press", key, kind, action_kind, plugin = plugin_name, plugin.action = plugin_action, command.program = Empty);
     metrics().key_presses.add(
         1,
         &[
@@ -197,7 +203,7 @@ fn run_action_with(key: u8, what: &str, action: &KeyAction, plugins: &Registry, 
     );
     match action {
         KeyAction::Command(argv) => {
-            span.record("command.program", argv[0].as_str());
+            span.record("command.program", program_name(&argv[0]).as_str());
             span.in_scope(|| info_span!("action.run").in_scope(|| spawn_command(key, what, argv)));
             None
         }
@@ -225,7 +231,8 @@ fn run_action_with(key: u8, what: &str, action: &KeyAction, plugins: &Registry, 
 enum Outcome {
     Ok,
     Error(String),
-    Timeout(Duration),
+    /// How long the limit was, when it was ours; `None` when the plugin itself reported the timeout.
+    Timeout(Option<Duration>),
 }
 
 impl Outcome {
@@ -241,7 +248,8 @@ impl Outcome {
         match self {
             Outcome::Ok => None,
             Outcome::Error(e) => Some(e.clone()),
-            Outcome::Timeout(t) => Some(format!("timed out after {t:?}")),
+            Outcome::Timeout(Some(t)) => Some(format!("timed out after {t:?}")),
+            Outcome::Timeout(None) => Some("timed out".to_string()),
         }
     }
 }
@@ -276,13 +284,20 @@ fn record_action(call: &PluginCall, outcome: &Outcome, started: Instant) {
     }
 }
 
+fn outcome_of(r: Result<(), PluginError>) -> Outcome {
+    match r {
+        Ok(()) => Outcome::Ok,
+        Err(e) if e.is_timeout() => Outcome::Timeout(None),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 /// Invoke the plugin with a time limit, and record how it went.
 async fn call_plugin(plugin: &dyn Plugin, call: &PluginCall, limit: Duration) -> Outcome {
     let started = Instant::now();
     let outcome = match tokio::time::timeout(limit, plugin.invoke(&call.action, &call.args)).await {
-        Ok(Ok(())) => Outcome::Ok,
-        Ok(Err(e)) => Outcome::Error(e.to_string()),
-        Err(_) => Outcome::Timeout(limit),
+        Ok(r) => outcome_of(r),
+        Err(_) => Outcome::Timeout(Some(limit)),
     };
     record_action(call, &outcome, started);
     outcome
@@ -458,6 +473,35 @@ mod tests {
         assert_eq!(cap.counter("streamctl.key.presses", &[("action_kind", "command")]), 1);
         let text = cap.all_text();
         assert!(!text.contains("TOPSECRET"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn command_program_is_a_bare_name_not_a_path() {
+        let cap = capture();
+        let action = KeyAction::Command(vec!["/home/user/bin/definitely-not-here".into(), "x".into()]);
+        assert!(run_action_with(5, "press", &action, &Registry::new(), Duration::from_secs(1)).is_none());
+        let press = cap.spans_named("key.press");
+        assert_eq!(Capture::span_attr(&press[0], "command.program").as_deref(), Some("definitely-not-here"));
+        let text = cap.all_text();
+        assert!(!text.contains("/home/user"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn key_press_is_a_root_span_even_inside_a_session() {
+        let cap = capture();
+        let session = info_span!("device.session");
+        let h = async { run_action_with(4, "press", &plugin_action(), &registry(false), Duration::from_secs(1)).unwrap() }.instrument(session).await;
+        h.await.unwrap();
+        let press = cap.spans_named("key.press");
+        assert_eq!(press[0].parent_span_id, opentelemetry::trace::SpanId::INVALID);
+    }
+
+    #[test]
+    fn plugin_timeout_error_maps_to_timeout_outcome() {
+        let e = PluginError::timeout("clock did not answer in time");
+        assert_eq!(outcome_of(Err(e)), Outcome::Timeout(None));
+        assert_eq!(outcome_of(Err(PluginError::from("boom"))), Outcome::Error("boom".into()));
+        assert_eq!(outcome_of(Ok(())), Outcome::Ok);
     }
 
     #[test]

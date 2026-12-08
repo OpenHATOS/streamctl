@@ -12,17 +12,28 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct PluginError(pub String);
+pub struct PluginError(pub String, pub bool);
+
+impl PluginError {
+    /// An action that failed because something did not answer in time.
+    pub fn timeout(msg: impl Into<String>) -> Self {
+        Self(msg.into(), true)
+    }
+
+    pub fn is_timeout(&self) -> bool {
+        self.1
+    }
+}
 
 impl From<String> for PluginError {
     fn from(s: String) -> Self {
-        Self(s)
+        Self(s, false)
     }
 }
 
 impl From<&str> for PluginError {
     fn from(s: &str) -> Self {
-        Self(s.into())
+        Self(s.into(), false)
     }
 }
 

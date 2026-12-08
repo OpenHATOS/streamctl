@@ -11,7 +11,7 @@ pub mod propagation;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use init::{enabled, enabled_in, init, Guard};
+pub use init::{enabled, enabled_in, init, target_exportable, Guard};
 pub use metrics::{metrics, Metrics};
 
 use sha2::{Digest, Sha256};

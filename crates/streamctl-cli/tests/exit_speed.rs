@@ -45,3 +45,17 @@ fn without_endpoint_output_is_unchanged_and_fast() {
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(String::from_utf8_lossy(&out.stderr).trim().is_empty());
 }
+
+#[test]
+fn failure_without_telemetry_prints_no_extra_log_line() {
+    let out = Command::new(env!("CARGO_BIN_EXE_streamctl"))
+        .args(["--socket", "/nonexistent-dir-xyz/s.sock", "status"])
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .env_remove("RUST_LOG")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("WARN"), "{stderr}");
+    assert!(stderr.contains("cannot reach streamctld"), "{stderr}");
+}
