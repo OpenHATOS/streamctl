@@ -56,7 +56,7 @@ enum Command {
 
 /// Open a connection, send one request, return the reader for the replies.
 async fn connect(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
-    // The span covers connecting and sending; it names the request type only.
+    // For `watch`: the span covers connecting and sending. It names the request type only.
     let span = tracing::info_span!("ipc.call", request.r#type = request_type(req));
     connect_inner(socket, req).instrument(span).await
 }
@@ -104,9 +104,15 @@ async fn connect_inner(socket: &Option<PathBuf>, req: &Request) -> Result<tokio:
 }
 
 async fn call(socket: &Option<PathBuf>, req: &Request) -> Result<Response> {
-    let mut lines = connect(socket, req).await?;
-    let line = lines.next_line().await?.context("daemon closed the connection")?;
-    Ok(serde_json::from_str(&line)?)
+    // Covers connecting, sending and waiting for the reply.
+    let span = tracing::info_span!("ipc.call", request.r#type = request_type(req));
+    async {
+        let mut lines = connect_inner(socket, req).await?;
+        let line = lines.next_line().await?.context("daemon closed the connection")?;
+        Ok(serde_json::from_str(&line)?)
+    }
+    .instrument(span)
+    .await
 }
 
 fn load_config(file: &Path) -> Result<Config> {
@@ -266,6 +272,28 @@ mod tests {
         let _cap = capture();
         let line = encode_request(&Request::Status).unwrap();
         assert_eq!(String::from_utf8(line).unwrap(), "{\"type\":\"status\"}\n");
+    }
+
+    #[tokio::test]
+    async fn ipc_call_span_lasts_until_the_reply() {
+        let cap = capture();
+        let path = std::env::temp_dir().join(format!("streamctl-cli-ipc-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let _ = BufReader::new(r).lines().next_line().await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            w.write_all(b"{\"type\":\"ok\"}\n").await.unwrap();
+        });
+        let resp = call(&Some(path.clone()), &Request::Status).await.unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(matches!(resp, Response::Ok));
+        let spans = cap.spans_named("ipc.call");
+        assert_eq!(spans.len(), 1);
+        let took = spans[0].end_time.duration_since(spans[0].start_time).unwrap();
+        assert!(took >= Duration::from_millis(140), "ipc.call ended before the reply: {took:?}");
     }
 
     #[tokio::test]

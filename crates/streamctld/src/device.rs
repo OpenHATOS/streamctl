@@ -42,11 +42,19 @@ pub async fn run(shared: Arc<Shared>) {
         } else if let Some((kind, serial)) = list_devices_async(&hid).into_iter().next() {
             match AsyncStreamDeck::connect(&hid, kind, &serial) {
                 Ok(dev) => session(&shared, dev, serial).await,
-                Err(e) => warn!("found {kind:?} ({}) but cannot open it: {e}", hash_serial(&serial)),
+                Err(e) => report_open_failure(&format!("{kind:?}"), &serial, &e),
             }
         }
         sleep(SCAN_INTERVAL).await;
     }
+}
+
+/// The full error (it can name a `/dev/hidraw*` path) stays on stderr; telemetry
+/// gets a fixed message and the serial hash.
+fn report_open_failure(model: &str, serial: &str, e: &dyn std::fmt::Display) {
+    let hash = hash_serial(serial);
+    warn!(target: "streamctld::local", "found {model} ({hash}) but cannot open it: {e}");
+    warn!(target: "streamctld::export", serial_hash = %hash, "found a deck but cannot open it");
 }
 
 /// Telemetry for a deck coming online. The raw serial never leaves the
@@ -152,27 +160,41 @@ fn program_name(argv0: &str) -> String {
     std::path::Path::new(argv0).file_name().map_or_else(|| argv0.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Run a command detached, without a shell.
-fn spawn_command(key: u8, what: &str, argv: &[String]) {
+/// Run a command detached, without a shell. The returned task waits for it to
+/// finish, records how it went, and ends with the command.
+fn spawn_command(key: u8, what: &str, argv: &[String]) -> Option<JoinHandle<()>> {
     // Program name only: arguments can hold secrets and must not reach telemetry.
     let program = program_name(&argv[0]);
     info!(key, what, program = %program, "running command");
-    match tokio::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .spawn()
-    {
+    let started = Instant::now();
+    let child = tokio::process::Command::new(&argv[0]).args(&argv[1..]).stdin(std::process::Stdio::null()).spawn();
+    match child {
         Ok(mut child) => {
             let what = what.to_owned();
-            tokio::spawn(async move {
-                match child.wait().await {
-                    Ok(st) if !st.success() => warn!(key, "{what} command exited with {st}"),
-                    Err(e) => warn!(key, "{what} command failed: {e}"),
-                    _ => {}
-                }
-            });
+            let task = async move {
+                let outcome = match child.wait().await {
+                    Ok(st) if st.success() => Outcome::Ok,
+                    Ok(st) => {
+                        warn!(target: "streamctld::local", key, "{what} command exited with {st}");
+                        warn!(target: "streamctld::export", key, "{what} command exited unsuccessfully");
+                        Outcome::Error(String::new())
+                    }
+                    Err(e) => {
+                        warn!(target: "streamctld::local", key, "{what} command failed: {e}");
+                        warn!(target: "streamctld::export", key, "{what} command failed");
+                        Outcome::Error(String::new())
+                    }
+                };
+                record_action("command", "run", &outcome, started);
+            };
+            Some(tokio::spawn(task.in_current_span()))
         }
-        Err(e) => warn!(key, "cannot run {program:?}: {}", e.kind()),
+        Err(e) => {
+            warn!(target: "streamctld::local", key, "cannot run {program:?}: {e}");
+            warn!(target: "streamctld::export", key, "cannot run command ({})", e.kind());
+            record_action("command", "run", &Outcome::Error(String::new()), started);
+            None
+        }
     }
 }
 
@@ -204,13 +226,12 @@ fn run_action_with(key: u8, what: &str, action: &KeyAction, plugins: &Registry, 
     match action {
         KeyAction::Command(argv) => {
             span.record("command.program", program_name(&argv[0]).as_str());
-            span.in_scope(|| info_span!("action.run").in_scope(|| spawn_command(key, what, argv)));
-            None
+            span.in_scope(|| info_span!("action.run").in_scope(|| spawn_command(key, what, argv)))
         }
         KeyAction::Plugin(call) => {
             let Some(plugin) = plugins.get(&call.plugin).cloned() else {
                 warn!(key, "{what}: plugin {:?} is not configured", call.plugin);
-                record_action(call, &Outcome::Error("plugin not configured".into()), Instant::now());
+                record_action(&call.plugin, &call.action, &Outcome::Error("plugin not configured".into()), Instant::now());
                 return None;
             };
             let (call, what) = (call.clone(), what.to_owned());
@@ -218,7 +239,9 @@ fn run_action_with(key: u8, what: &str, action: &KeyAction, plugins: &Registry, 
                 info!(key, what = %what, plugin = %call.plugin, action = %call.action, "running plugin action");
                 let outcome = call_plugin(plugin.as_ref(), &call, limit).instrument(info_span!("action.run")).await;
                 if let Some(msg) = outcome.failure() {
-                    warn!(key, "{what} {}:{} failed: {msg}", call.plugin, call.action);
+                    // The error text can echo configured arguments: stderr only.
+                    warn!(target: "streamctld::local", key, "{what} {}:{} failed: {msg}", call.plugin, call.action);
+                    warn!(target: "streamctld::export", key, outcome = outcome.label(), "plugin action failed");
                 }
             };
             Some(tokio::spawn(work.instrument(span)))
@@ -265,20 +288,20 @@ fn ws604_operation(action: &str) -> &'static str {
     }
 }
 
-fn record_action(call: &PluginCall, outcome: &Outcome, started: Instant) {
+fn record_action(plugin: &str, action: &str, outcome: &Outcome, started: Instant) {
     let secs = started.elapsed().as_secs_f64();
     let m = metrics();
     let attrs = [
-        KeyValue::new("plugin", call.plugin.clone()),
-        KeyValue::new("plugin.action", call.action.clone()),
+        KeyValue::new("plugin", plugin.to_owned()),
+        KeyValue::new("plugin.action", action.to_owned()),
         KeyValue::new("outcome", outcome.label()),
     ];
     m.action_duration.record(secs, &attrs);
     if !matches!(outcome, Outcome::Ok) {
         m.action_errors.add(1, &attrs);
     }
-    if call.plugin == "ws604" {
-        let w = [KeyValue::new("operation", ws604_operation(&call.action)), KeyValue::new("outcome", outcome.label())];
+    if plugin == "ws604" {
+        let w = [KeyValue::new("operation", ws604_operation(action)), KeyValue::new("outcome", outcome.label())];
         m.ws604_requests.add(1, &w);
         m.ws604_duration.record(secs, &w);
     }
@@ -299,7 +322,7 @@ async fn call_plugin(plugin: &dyn Plugin, call: &PluginCall, limit: Duration) ->
         Ok(r) => outcome_of(r),
         Err(_) => Outcome::Timeout(Some(limit)),
     };
-    record_action(call, &outcome, started);
+    record_action(&call.plugin, &call.action, &outcome, started);
     outcome
 }
 
@@ -467,12 +490,57 @@ mod tests {
     async fn command_press_leaks_no_arguments() {
         let cap = capture();
         let action = KeyAction::Command(vec!["true".into(), "--token=TOPSECRET".into()]);
-        assert!(run_action_with(5, "press", &action, &Registry::new(), Duration::from_secs(1)).is_none());
+        run_action_with(5, "press", &action, &Registry::new(), Duration::from_secs(1)).unwrap().await.unwrap();
         let press = cap.spans_named("key.press");
         assert_eq!(Capture::span_attr(&press[0], "command.program").as_deref(), Some("true"));
         assert_eq!(cap.counter("streamctl.key.presses", &[("action_kind", "command")]), 1);
         let text = cap.all_text();
         assert!(!text.contains("TOPSECRET"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn command_actions_get_metrics_and_trace_context() {
+        let cap = capture();
+        let ok = KeyAction::Command(vec!["true".into()]);
+        run_action_with(5, "press", &ok, &Registry::new(), Duration::from_secs(1)).unwrap().await.unwrap();
+        let bad = KeyAction::Command(vec!["false".into()]);
+        run_action_with(5, "press", &bad, &Registry::new(), Duration::from_secs(1)).unwrap().await.unwrap();
+        assert_eq!(cap.histogram_count("streamctl.action.duration", &[("plugin", "command"), ("outcome", "ok")]), 1);
+        assert_eq!(cap.histogram_count("streamctl.action.duration", &[("plugin", "command"), ("outcome", "error")]), 1);
+        assert_eq!(cap.counter("streamctl.action.errors", &[("plugin", "command")]), 1);
+        // The exit warning is exported, inside a key.press trace.
+        let logs = cap.logs_with_trace();
+        assert!(logs.iter().any(|(b, t)| b.contains("command exited") && t.is_some()), "{logs:?}");
+    }
+
+    #[tokio::test]
+    async fn plugin_failure_is_reported_once_and_without_error_text() {
+        let cap = capture();
+        let mut r = Registry::new();
+        r.insert("fake".into(), Arc::new(Failing));
+        run_action_with(1, "press", &plugin_action(), &r, Duration::from_secs(1)).unwrap().await.unwrap();
+        let failures = cap.log_bodies().into_iter().filter(|b| b.contains("failed")).count();
+        assert_eq!(failures, 1, "{:?}", cap.log_bodies());
+        assert!(!cap.all_text().contains("TOPSECRET"), "{}", cap.all_text());
+    }
+
+    struct Failing;
+    impl Plugin for Failing {
+        fn validate(&self, _: &str, _: &Args) -> Result<(), PluginError> {
+            Ok(())
+        }
+        fn invoke<'a>(&'a self, _: &'a str, _: &'a Args) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Err(PluginError::from("unknown button \"TOPSECRET\"")) })
+        }
+    }
+
+    #[test]
+    fn open_failure_keeps_device_paths_off_telemetry() {
+        let cap = capture();
+        report_open_failure("Mini", "A00DA5091251MF", &"Permission denied opening /dev/hidraw3");
+        let text = cap.all_text();
+        assert!(!text.contains("hidraw") && !text.contains("A00DA5091251MF"), "{text}");
+        assert!(cap.log_bodies().iter().any(|b| b.contains("cannot open")));
     }
 
     #[tokio::test]

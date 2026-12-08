@@ -100,6 +100,18 @@ impl Capture {
             .collect()
     }
 
+    /// Each emitted log's body and, if it was inside a span, its trace id.
+    pub fn logs_with_trace(&self) -> Vec<(String, Option<String>)> {
+        let _ = self.g.logger.force_flush();
+        self.g
+            .logs
+            .get_emitted_logs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| (l.record.body().map(|b| format!("{b:?}")).unwrap_or_default(), l.record.trace_context().map(|t| t.trace_id.to_string())))
+            .collect()
+    }
+
     fn metrics_now(&self) -> Vec<ResourceMetrics> {
         self.metrics.reset();
         let _ = self.meter.force_flush();

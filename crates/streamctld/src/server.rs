@@ -247,12 +247,48 @@ mod tests {
         serde_json::from_str(line).unwrap()
     }
 
-    /// Point the daemon's state dir at a fresh temp dir so `persist` never
-    /// touches the real saved config. Callers hold the capture lock.
-    fn temp_state() {
-        let dir = std::env::temp_dir().join(format!("streamctld-test-{}-{}", std::process::id(), Instant::now().elapsed().as_nanos()));
+    /// Points the daemon's state dir at a fresh temp dir so `persist` never
+    /// touches the real saved config; undoes that (and deletes the dir) on drop.
+    /// Callers hold the capture lock, so the process-wide env change is safe.
+    struct TempState {
+        dir: std::path::PathBuf,
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for TempState {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(v) => std::env::set_var("XDG_STATE_HOME", v),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn temp_state() -> TempState {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("streamctld-test-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let old = std::env::var_os("XDG_STATE_HOME");
         std::env::set_var("XDG_STATE_HOME", &dir);
+        TempState { dir, old }
+    }
+
+    #[test]
+    fn temp_state_is_unique_and_restores_the_env() {
+        let _cap = capture();
+        let before = std::env::var_os("XDG_STATE_HOME");
+        let (a, b);
+        {
+            let s1 = temp_state();
+            let d1 = s1.dir.clone();
+            let s2 = temp_state();
+            assert_ne!(d1, s2.dir);
+            (a, b) = (d1, s2.dir.clone());
+        }
+        assert!(!a.exists() && !b.exists());
+        assert_eq!(std::env::var_os("XDG_STATE_HOME"), before);
     }
 
     const GOOD: &str = r#"
@@ -305,7 +341,7 @@ press = { plugin = "ws604", action = "sync_time" }
     #[tokio::test]
     async fn failed_apply_is_counted_as_error() {
         let cap = capture();
-        temp_state();
+        let _state = temp_state();
         let shared = Shared::new();
         // Plugin key without its [plugins.*] section is rejected.
         let bad = Config::from_toml("[keys.4]\npress = { plugin = \"ws604\", action = \"sync_time\" }").unwrap();
@@ -318,7 +354,7 @@ press = { plugin = "ws604", action = "sync_time" }
     #[tokio::test]
     async fn apply_has_child_spans_and_logs_no_commands() {
         let cap = capture();
-        temp_state();
+        let _state = temp_state();
         let shared = Shared::new();
         let good = Config::from_toml(&format!("{GOOD}\n[keys.1]\npress = [\"sh\", \"-c\", \"TOPSECRET\"]")).unwrap();
         let resp = serve_request(&shared, Envelope::from(Request::Apply { config: good })).await;

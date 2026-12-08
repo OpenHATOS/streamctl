@@ -93,10 +93,19 @@ pub enum Request {
 /// exactly the old format and old clients and daemons keep working.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "lenient_traceparent", skip_serializing_if = "Option::is_none")]
     pub traceparent: Option<String>,
     #[serde(flatten)]
     pub request: Request,
+}
+
+/// A trace header is a courtesy: anything that is not a string is dropped
+/// rather than failing the request it came with.
+fn lenient_traceparent<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    })
 }
 
 impl From<Request> for Envelope {
@@ -178,6 +187,16 @@ mod tests {
         let e: Envelope = serde_json::from_str(&line).unwrap();
         assert_eq!(e.traceparent.as_deref(), Some(TP));
         assert!(serde_json::to_string(&e).unwrap().contains(TP));
+    }
+
+    #[test]
+    fn envelope_ignores_a_non_string_traceparent() {
+        for bad in ["123", "{\"a\":1}", "[1]", "true", "null"] {
+            let line = format!(r#"{{"traceparent":{bad},"type":"status"}}"#);
+            let e: Envelope = serde_json::from_str(&line).unwrap_or_else(|err| panic!("{bad}: {err}"));
+            assert_eq!(e.traceparent, None, "{bad}");
+            assert_eq!(e.request, Request::Status);
+        }
     }
 
     #[test]
