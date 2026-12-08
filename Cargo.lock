@@ -5230,9 +5230,11 @@ dependencies = [
  "serde",
  "serde_json",
  "streamctl-core",
+ "streamctl-telemetry",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
 ]
 
 [[package]]
