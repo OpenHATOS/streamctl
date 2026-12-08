@@ -2,12 +2,13 @@
 //! presses into events, and notices unplugging.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use elgato_streamdeck::asynchronous::{list_devices_async, refresh_device_list_async};
-use elgato_streamdeck::{new_hidapi, AsyncStreamDeck, DeviceStateUpdate};
+use elgato_streamdeck::{new_hidapi, AsyncStreamDeck, DeviceStateUpdate, StreamDeckError};
 use streamctl_core::{DeviceInfo, Event, KeyAction, Plugin, PluginCall, PluginError, DEFAULT_LONG_PRESS_MS};
 use opentelemetry::KeyValue;
 use streamctl_telemetry::{hash_serial, metrics};
@@ -36,17 +37,108 @@ pub async fn run(shared: Arc<Shared>) {
         }
     };
 
+    // Whether the last scan found nothing, so a missing deck is logged once, not every scan.
+    let mut missing = false;
     loop {
         if let Err(e) = refresh_device_list_async(&mut hid) {
-            warn!("device scan failed: {e}");
+            record_scan("error");
+            warn!(target: "streamctld::local", "device scan failed: {e}");
+            warn!(target: "streamctld::export", "device scan failed");
         } else if let Some((kind, serial)) = list_devices_async(&hid).into_iter().next() {
+            record_scan("found");
+            missing = false;
             match AsyncStreamDeck::connect(&hid, kind, &serial) {
                 Ok(dev) => session(&shared, dev, serial).await,
                 Err(e) => report_open_failure(&format!("{kind:?}"), &serial, &e),
             }
+        } else {
+            record_scan("none");
+            if !std::mem::replace(&mut missing, true) {
+                info!(since_disconnect_ms = ?since_last_disconnect().map(|d| d.as_millis()), "no deck found while scanning");
+            }
         }
         sleep(SCAN_INTERVAL).await;
     }
+}
+
+fn record_scan(result: &'static str) {
+    metrics().deck_scans.add(1, &[KeyValue::new("result", result)]);
+}
+
+/// When the daemon process started, for "uptime" on events.
+static STARTED: OnceLock<Instant> = OnceLock::new();
+/// When the last deck session ended, to show how long a deck was gone.
+static LAST_DISCONNECT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Call once at daemon start.
+pub fn mark_started() {
+    STARTED.get_or_init(Instant::now);
+}
+
+pub fn uptime() -> Duration {
+    STARTED.get().map_or(Duration::ZERO, Instant::elapsed)
+}
+
+fn since_last_disconnect() -> Option<Duration> {
+    LAST_DISCONNECT.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed())
+}
+
+/// A fixed label for a driver error. The error text itself can name a
+/// `/dev/hidraw*` path, so only this goes to telemetry.
+fn error_kind(e: &StreamDeckError) -> &'static str {
+    match e {
+        StreamDeckError::HidError(_) => "hid",
+        StreamDeckError::ImageError(_) => "image",
+        StreamDeckError::JoinError(_) => "join",
+        StreamDeckError::PoisonError => "poison",
+        StreamDeckError::NoScreen | StreamDeckError::InvalidKeyIndex => "bad_key",
+        _ => "other",
+    }
+}
+
+/// Run one write to the deck as its own span, timed, and counted if it fails.
+/// A deck that goes blank without any step failing shows up as a normal-looking
+/// trace, which is itself the clue: compare step timings with a good run.
+pub(crate) async fn deck_step<T>(step: &'static str, fut: impl Future<Output = Result<T, StreamDeckError>>) -> Result<T, StreamDeckError> {
+    let span = info_span!("deck.step", step, outcome = Empty, error.kind = Empty);
+    let started = Instant::now();
+    let res = fut.instrument(span.clone()).await;
+    let secs = started.elapsed().as_secs_f64();
+    let outcome = if res.is_ok() { "ok" } else { "error" };
+    span.record("outcome", outcome);
+    let m = metrics();
+    m.deck_step_duration.record(secs, &[KeyValue::new("step", step), KeyValue::new("outcome", outcome)]);
+    if let Err(e) = &res {
+        let kind = error_kind(e);
+        span.record("error.kind", kind);
+        m.deck_step_errors.add(1, &[KeyValue::new("step", step), KeyValue::new("error.kind", kind)]);
+        warn!(target: "streamctld::local", step, "deck step failed: {e}");
+        warn!(target: "streamctld::export", step, error_kind = kind, "deck step failed");
+    }
+    res
+}
+
+/// Set brightness, blank every key, draw the wanted images and push them.
+/// `reason` says why: "connect" or "apply".
+pub async fn redraw(dev: &AsyncStreamDeck, inner: &crate::state::Inner, reason: &'static str) -> Result<(), StreamDeckError> {
+    let keys_wanted = inner.keys.len();
+    let keys_with_image = inner.keys.values().filter(|k| k.image.is_some()).count();
+    let span = info_span!("device.redraw", reason, keys_wanted, keys_with_image, brightness = inner.brightness, outcome = Empty);
+    let started = Instant::now();
+    let res = async {
+        deck_step("set_brightness", dev.set_brightness(inner.brightness)).await?;
+        deck_step("clear_all", dev.clear_all_button_images()).await?;
+        draw_keys(dev, inner).await?;
+        deck_step("flush", dev.flush()).await
+    }
+    .instrument(span.clone())
+    .await;
+    let outcome = if res.is_ok() { "ok" } else { "error" };
+    span.record("outcome", outcome);
+    let took = started.elapsed();
+    metrics().deck_redraw_duration.record(took.as_secs_f64(), &[KeyValue::new("reason", reason), KeyValue::new("outcome", outcome)]);
+    info!(reason, outcome, keys_wanted, keys_with_image, brightness = inner.brightness, took_ms = took.as_millis() as u64, "deck redrawn");
+    res
 }
 
 /// The full error (it can name a `/dev/hidraw*` path) stays on stderr; telemetry
@@ -55,12 +147,20 @@ fn report_open_failure(model: &str, serial: &str, e: &dyn std::fmt::Display) {
     let hash = hash_serial(serial);
     warn!(target: "streamctld::local", "found {model} ({hash}) but cannot open it: {e}");
     warn!(target: "streamctld::export", serial_hash = %hash, "found a deck but cannot open it");
+    metrics().deck_open_failures.add(1, &[]);
 }
 
 /// Telemetry for a deck coming online. The raw serial never leaves the
 /// process in telemetry: only a short hash of it.
 fn record_connect(info: &DeviceInfo, reconnect: bool) {
-    info!(model = %info.model, serial_hash = %hash_serial(&info.serial), reconnect, "deck connected");
+    info!(
+        model = %info.model,
+        serial_hash = %hash_serial(&info.serial),
+        reconnect,
+        since_disconnect_ms = ?since_last_disconnect().map(|d| d.as_millis()),
+        daemon_uptime_ms = uptime().as_millis() as u64,
+        "deck connected"
+    );
     let m = metrics();
     m.deck_connected.add(1, &[]);
     if reconnect {
@@ -68,9 +168,13 @@ fn record_connect(info: &DeviceInfo, reconnect: bool) {
     }
 }
 
-fn record_disconnect(info: &DeviceInfo) {
-    info!(model = %info.model, serial_hash = %hash_serial(&info.serial), "deck disconnected");
-    metrics().deck_connected.add(-1, &[]);
+fn record_disconnect(info: &DeviceInfo, connected_for: Duration, end: &'static str) {
+    info!(model = %info.model, serial_hash = %hash_serial(&info.serial), end, connected_for_ms = connected_for.as_millis() as u64, "deck disconnected");
+    let m = metrics();
+    m.deck_connected.add(-1, &[]);
+    m.deck_disconnects.add(1, &[KeyValue::new("end", end)]);
+    m.deck_session_duration.record(connected_for.as_secs_f64(), &[KeyValue::new("end", end)]);
+    *LAST_DISCONNECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
 }
 
 /// Whether a deck has been connected earlier in this process.
@@ -94,13 +198,15 @@ async fn run_session(shared: &Shared, dev: AsyncStreamDeck, info: DeviceInfo) {
     // Redraw the saved layout, then publish the device, all under one lock.
     {
         let mut inner = shared.inner.lock().await;
-        if let Err(e) = restore(&dev, &inner).await {
-            warn!("could not draw initial state: {e}");
+        if redraw(&dev, &inner, "connect").await.is_err() {
+            warn!("could not draw initial state");
             return;
         }
         inner.device = Some((dev.clone(), info.clone()));
     }
+    let connected_at = Instant::now();
     record_connect(&info, CONNECTED_BEFORE.swap(true, Ordering::SeqCst));
+    probe(&dev).await;
     let _ = shared.events.send(Event::DeviceConnected { device: info.clone() });
 
     let reader = dev.get_reader();
@@ -124,7 +230,8 @@ async fn run_session(shared: &Shared, dev: AsyncStreamDeck, info: DeviceInfo) {
                 }
             }
             Err(e) => {
-                warn!("deck read failed, assuming it was unplugged: {e}");
+                warn!(target: "streamctld::local", "deck read failed, assuming it was unplugged: {e}");
+                warn!(target: "streamctld::export", error_kind = error_kind(&e), "deck read failed, assuming it was unplugged");
                 break;
             }
         }
@@ -135,21 +242,23 @@ async fn run_session(shared: &Shared, dev: AsyncStreamDeck, info: DeviceInfo) {
     }
     shared.inner.lock().await.device = None;
     let _ = shared.events.send(Event::DeviceDisconnected);
-    record_disconnect(&info);
+    record_disconnect(&info, connected_at.elapsed(), "read_error");
 }
 
-async fn restore(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Result<(), elgato_streamdeck::StreamDeckError> {
-    dev.set_brightness(inner.brightness).await?;
-    dev.clear_all_button_images().await?;
-    draw_keys(dev, inner).await?;
-    dev.flush().await
+/// Ask the deck for its firmware version right after drawing. The deck has no
+/// way to read back what it shows, but this proves it still answers, how fast,
+/// and which firmware it runs. A failure is recorded, never fatal.
+async fn probe(dev: &AsyncStreamDeck) {
+    if let Ok(v) = deck_step("firmware_version", dev.firmware_version()).await {
+        info!(firmware = %v, "deck answered after redraw");
+    }
 }
 
 /// Draw every key image (no flush).
-pub async fn draw_keys(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Result<(), elgato_streamdeck::StreamDeckError> {
+async fn draw_keys(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Result<(), StreamDeckError> {
     for (key, state) in &inner.keys {
         if let Some(img) = &state.image {
-            dev.set_button_image(*key, img.clone()).await?;
+            deck_step("set_button_image", dev.set_button_image(*key, img.clone())).instrument(info_span!("deck.key", key = *key)).await?;
         }
     }
     Ok(())
@@ -580,10 +689,61 @@ mod tests {
         record_connect(&info, true);
         assert_eq!(cap.up_down("streamctl.deck.connected", &[]), 2);
         assert_eq!(cap.counter("streamctl.deck.reconnects", &[]), 1);
-        record_disconnect(&info);
+        record_disconnect(&info, Duration::from_secs(5), "read_error");
         assert_eq!(cap.up_down("streamctl.deck.connected", &[]), 1);
         let text = cap.all_text();
         assert!(!text.contains("A00DA5091251MF"), "{text}");
         assert!(text.contains(&hash_serial("A00DA5091251MF")), "{text}");
+    }
+
+    #[tokio::test]
+    async fn deck_step_records_span_and_timing_on_success() {
+        let cap = capture();
+        let v = deck_step("flush", async { Ok::<_, StreamDeckError>(7) }).await.unwrap();
+        assert_eq!(v, 7);
+        let spans = cap.spans_named("deck.step");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(Capture::span_attr(&spans[0], "step").as_deref(), Some("flush"));
+        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("ok"));
+        assert_eq!(cap.histogram_count("streamctl.deck.step.duration", &[("step", "flush"), ("outcome", "ok")]), 1);
+        assert_eq!(cap.counter("streamctl.deck.step.errors", &[]), 0);
+    }
+
+    #[tokio::test]
+    async fn deck_step_failure_is_counted_and_exports_only_the_kind() {
+        let cap = capture();
+        let r = deck_step("set_button_image", async { Err::<(), _>(StreamDeckError::NoScreen) }).await;
+        assert!(r.is_err());
+        let spans = cap.spans_named("deck.step");
+        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("error"));
+        assert_eq!(Capture::span_attr(&spans[0], "error.kind").as_deref(), Some("bad_key"));
+        assert_eq!(cap.counter("streamctl.deck.step.errors", &[("step", "set_button_image"), ("error.kind", "bad_key")]), 1);
+        assert!(cap.log_bodies().iter().any(|b| b.contains("deck step failed")));
+    }
+
+    #[test]
+    fn disconnect_records_session_length_and_end() {
+        let cap = capture();
+        let info = DeviceInfo { model: "Mini".into(), serial: "A00DA5091251MF".into(), key_count: 6, columns: 3, rows: 2 };
+        record_connect(&info, false);
+        record_disconnect(&info, Duration::from_secs(90), "read_error");
+        assert_eq!(cap.counter("streamctl.deck.disconnects", &[("end", "read_error")]), 1);
+        assert_eq!(cap.histogram_count("streamctl.deck.session.duration", &[("end", "read_error")]), 1);
+        assert!(since_last_disconnect().is_some());
+        let bodies = cap.log_bodies();
+        assert!(bodies.iter().any(|b| b.contains("deck connected")), "{bodies:?}");
+        assert!(!cap.all_text().contains("A00DA5091251MF"));
+    }
+
+    #[test]
+    fn scans_and_open_failures_are_counted() {
+        let cap = capture();
+        record_scan("none");
+        record_scan("none");
+        record_scan("found");
+        report_open_failure("Mini", "A00DA5091251MF", &"denied");
+        assert_eq!(cap.counter("streamctl.deck.scans", &[("result", "none")]), 2);
+        assert_eq!(cap.counter("streamctl.deck.scans", &[("result", "found")]), 1);
+        assert_eq!(cap.counter("streamctl.deck.open.failures", &[]), 1);
     }
 }
