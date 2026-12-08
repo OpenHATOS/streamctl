@@ -11,8 +11,11 @@ rust-version = "1.80"
 
 [workspace.dependencies]
 streamctl-core = { path = "crates/streamctl-core" }
+ws604 = { path = "crates/ws604" }
 
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 elgato-streamdeck = { version = "0.14", features = ["async"] }
 clap = { version = "4", features = ["derive"] }
 iced = "0.13"
@@ -22,6 +25,7 @@ serde_json = "1"
 thiserror = "2"
 toml = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "net", "io-util", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
