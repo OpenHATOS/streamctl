@@ -255,6 +255,7 @@ mod tests {
 
     #[tokio::test]
     async fn plugin_call_runs_and_times_out_without_blocking_the_next() {
+        let _cap = streamctl_telemetry::testing::capture();
         let slow = Fake { calls: AtomicUsize::new(0), hang: true };
         let err = call_plugin(&slow, &call(), Duration::from_millis(50)).await.unwrap_err();
         assert!(err.contains("timed out"), "{err}");

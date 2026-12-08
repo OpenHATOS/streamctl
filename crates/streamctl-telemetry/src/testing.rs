@@ -1,10 +1,13 @@
 //! In-memory exporters so tests (here and in other crates) can look at the
 //! spans, logs and metrics their code produced. Enable with feature `testing`.
 //!
-//! [`capture`] installs a *thread-local* subscriber, so use it from
-//! `#[tokio::test]` (current-thread runtime), not a multi-thread runtime.
+//! [`capture`] uses one process-wide subscriber (installed on first use), so
+//! spans from any thread are seen, including tokio's blocking pool. Captures
+//! are serialised by a lock; a test that creates spans or logs without calling
+//! [`capture`] can leak into a concurrent capture, so tests in a crate that
+//! uses this should all call it.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
@@ -17,36 +20,49 @@ use tracing_subscriber::layer::SubscriberExt;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-pub struct Capture {
-    _lock: MutexGuard<'static, ()>,
-    _default: tracing::subscriber::DefaultGuard,
+/// Span and log pipelines, built once and emptied by each [`capture`].
+struct Global {
     spans: InMemorySpanExporter,
     logs: InMemoryLogExporter,
-    metrics: InMemoryMetricExporter,
     tracer: SdkTracerProvider,
     logger: SdkLoggerProvider,
+}
+
+fn global() -> &'static Global {
+    static G: OnceLock<Global> = OnceLock::new();
+    G.get_or_init(|| {
+        let spans = InMemorySpanExporter::default();
+        let logs = InMemoryLogExporter::default();
+        let tracer = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
+        let logger = SdkLoggerProvider::builder().with_simple_exporter(logs.clone()).build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer("test")))
+            .with(OpenTelemetryTracingBridge::new(&logger));
+        let _ = tracing::subscriber::set_global_default(subscriber);
+        Global { spans, logs, tracer, logger }
+    })
+}
+
+pub struct Capture {
+    _lock: MutexGuard<'static, ()>,
+    g: &'static Global,
+    metrics: InMemoryMetricExporter,
     meter: SdkMeterProvider,
 }
 
-/// Start capturing. Holds a global lock so captures never overlap.
+/// Start capturing from a clean slate. Holds a global lock so captures never overlap.
 pub fn capture() -> Capture {
     let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let spans = InMemorySpanExporter::default();
-    let logs = InMemoryLogExporter::default();
+    let g = global();
+    g.spans.reset();
+    g.logs.reset();
     let metrics = InMemoryMetricExporter::default();
-    let tracer = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
-    let logger = SdkLoggerProvider::builder().with_simple_exporter(logs.clone()).build();
+    // Metrics get a fresh provider each time so counts start at zero.
     let meter = SdkMeterProvider::builder().with_periodic_exporter(metrics.clone()).build();
-
     opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
     opentelemetry::global::set_meter_provider(meter.clone());
     crate::metrics::install(&meter);
-
-    let subscriber = tracing_subscriber::registry()
-        .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer("test")))
-        .with(OpenTelemetryTracingBridge::new(&logger));
-    let default = tracing::subscriber::set_default(subscriber);
-    Capture { _lock: lock, _default: default, spans, logs, metrics, tracer, logger, meter }
+    Capture { _lock: lock, g, metrics, meter }
 }
 
 type Attr = (&'static str, &'static str);
@@ -57,8 +73,8 @@ fn has(attrs: &[opentelemetry::KeyValue], want: &[Attr]) -> bool {
 
 impl Capture {
     pub fn spans(&self) -> Vec<SpanData> {
-        let _ = self.tracer.force_flush();
-        self.spans.get_finished_spans().unwrap_or_default()
+        let _ = self.g.tracer.force_flush();
+        self.g.spans.get_finished_spans().unwrap_or_default()
     }
 
     /// Finished spans with this name.
@@ -73,8 +89,8 @@ impl Capture {
 
     /// Bodies of the log records emitted so far.
     pub fn log_bodies(&self) -> Vec<String> {
-        let _ = self.logger.force_flush();
-        self.logs
+        let _ = self.g.logger.force_flush();
+        self.g.logs
             .get_emitted_logs()
             .unwrap_or_default()
             .into_iter()
@@ -139,8 +155,8 @@ impl Capture {
     }
 
     fn log_bodies_full(&self) -> String {
-        let _ = self.logger.force_flush();
-        format!("{:?}", self.logs.get_emitted_logs().unwrap_or_default().iter().map(|l| format!("{:?}", l.record)).collect::<Vec<_>>())
+        let _ = self.g.logger.force_flush();
+        format!("{:?}", self.g.logs.get_emitted_logs().unwrap_or_default().iter().map(|l| format!("{:?}", l.record)).collect::<Vec<_>>())
     }
 }
 

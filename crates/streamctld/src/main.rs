@@ -10,12 +10,7 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "streamctld=info".into()),
-        )
-        .init();
+    let _telemetry = streamctl_telemetry::init("streamctld");
 
     let shared = Arc::new(state::Shared::new());
     match state::load_saved() {

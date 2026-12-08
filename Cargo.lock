@@ -3919,12 +3919,13 @@ dependencies = [
  "anyhow",
  "elgato-streamdeck",
  "image",
+ "opentelemetry",
  "serde_json",
  "sha2",
  "streamctl-core",
+ "streamctl-telemetry",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "ws604",
 ]
 
