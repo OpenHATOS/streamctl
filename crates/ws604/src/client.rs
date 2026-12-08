@@ -55,10 +55,21 @@ impl Ws604Client {
 
     /// Press one button of the stock remote.
     pub async fn send_button(&self, b: Button) -> Result<(), Error> {
+        self.send_buttons(&[b], Duration::ZERO).await
+    }
+
+    /// Press several buttons in order over one connection, `gap` apart.
+    pub async fn send_buttons(&self, list: &[Button], gap: Duration) -> Result<(), Error> {
         let url = format!("ws://{}:{}/", self.host, self.ws_port);
-        timeout(self.timeout, async {
+        let limit = self.timeout + gap * list.len() as u32;
+        timeout(limit, async {
             let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| Error::Ws(e.to_string()))?;
-            ws.send(Message::text(b.frame())).await.map_err(|e| Error::Ws(e.to_string()))?;
+            for (i, b) in list.iter().enumerate() {
+                if i > 0 {
+                    tokio::time::sleep(gap).await;
+                }
+                ws.send(Message::text(b.frame())).await.map_err(|e| Error::Ws(e.to_string()))?;
+            }
             tokio::time::sleep(self.linger).await;
             let _ = ws.close(None).await;
             Ok(())
@@ -196,6 +207,28 @@ mod tests {
         let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::from_millis(300));
         c.send_button(Button::M1).await.unwrap();
         assert!(rx.await.unwrap() >= Duration::from_millis(250));
+    }
+
+    #[tokio::test]
+    async fn send_buttons_uses_one_connection_in_order() {
+        use futures_util::StreamExt;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+            let mut got = vec![];
+            while let Some(Ok(m)) = ws.next().await {
+                if let Message::Text(t) = m {
+                    got.push(t.to_string());
+                }
+            }
+            let _ = tx.send(got);
+        });
+        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::ZERO);
+        c.send_buttons(&[Button::ModePlus, Button::ModePlus, Button::PlayPause], Duration::from_millis(1)).await.unwrap();
+        assert_eq!(rx.await.unwrap(), ["#49725", "#49725", "#39015"]);
     }
 
     #[tokio::test]

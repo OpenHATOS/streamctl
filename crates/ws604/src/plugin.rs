@@ -170,13 +170,7 @@ fn parse_alarm(a: AlarmArgs) -> Result<Alarm, PluginError> {
 
 impl Ws604Plugin {
     async fn press_all(&self, list: &[Button], gap: Duration) -> Result<(), PluginError> {
-        for (i, b) in list.iter().enumerate() {
-            if i > 0 {
-                tokio::time::sleep(gap).await;
-            }
-            self.client.send_button(*b).await.map_err(|e| PluginError(e.to_string()))?;
-        }
-        Ok(())
+        self.client.send_buttons(list, gap).await.map_err(|e| PluginError(e.to_string()))
     }
 
     async fn run(&self, action: Action) -> Result<(), PluginError> {
