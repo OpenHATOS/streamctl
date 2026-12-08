@@ -3,9 +3,10 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use streamctl_core::{Config, KeySource, Request, Response};
+use streamctl_core::{Config, Envelope, KeySource, Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tracing::Instrument;
 
 #[derive(Parser)]
 #[command(name = "streamctl", version, about = "Control the streamctl daemon")]
@@ -55,6 +56,34 @@ enum Command {
 
 /// Open a connection, send one request, return the reader for the replies.
 async fn connect(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
+    // The span covers connecting and sending; it names the request type only.
+    let span = tracing::info_span!("ipc.call", request.r#type = request_type(req));
+    connect_inner(socket, req).instrument(span).await
+}
+
+/// The request as one JSON line, carrying the current trace so the daemon's
+/// spans join this command's trace. Without telemetry it is the plain request.
+fn encode_request(req: &Request) -> Result<Vec<u8>> {
+    let env = Envelope { traceparent: streamctl_telemetry::propagation::current_traceparent(), request: req.clone() };
+    let mut line = serde_json::to_vec(&env)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+fn request_type(req: &Request) -> &'static str {
+    match req {
+        Request::Status => "status",
+        Request::SetBrightness { .. } => "set_brightness",
+        Request::SetKey { .. } => "set_key",
+        Request::ClearKey { .. } => "clear_key",
+        Request::ClearAll => "clear_all",
+        Request::Apply { .. } => "apply",
+        Request::GetConfig => "get_config",
+        Request::Subscribe => "subscribe",
+    }
+}
+
+async fn connect_inner(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
     let path = match socket {
         Some(p) => p.clone(),
         None => streamctl_core::socket_path()?,
@@ -63,8 +92,7 @@ async fn connect(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::L
         .await
         .with_context(|| format!("cannot reach streamctld at {} (is it running?)", path.display()))?;
     let (r, mut w) = stream.into_split();
-    let mut line = serde_json::to_vec(req)?;
-    line.push(b'\n');
+    let line = encode_request(req)?;
     w.write_all(&line).await?;
     // Dropping `w` here would half-close the socket; the daemon handles that fine,
     // but keep it alive for subscriptions by leaking into a task.
@@ -125,9 +153,36 @@ async fn apply_once(socket: &Option<PathBuf>, file: &Path) -> Result<Vec<PathBuf
     Ok(watched)
 }
 
+fn command_name(c: &Command) -> &'static str {
+    match c {
+        Command::Status => "status",
+        Command::Apply { .. } => "apply",
+        Command::Validate { .. } => "validate",
+        Command::Dump => "dump",
+        Command::Brightness { .. } => "brightness",
+        Command::SetKey { .. } => "set-key",
+        Command::Clear { .. } => "clear",
+        Command::Watch => "watch",
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _telemetry = streamctl_telemetry::init("streamctl");
     let cli = Cli::parse();
+    // Only the subcommand name is recorded: never arguments, paths or hosts.
+    let span = tracing::info_span!("streamctl.command", command = command_name(&cli.command), outcome = tracing::field::Empty);
+    let result = run(cli).instrument(span.clone()).await;
+    span.record("outcome", if result.is_ok() { "ok" } else { "error" });
+    if result.is_err() {
+        // The error text can name paths, so it stays on stderr only.
+        span.in_scope(|| tracing::warn!("command failed"));
+    }
+    drop(span);
+    result
+}
+
+async fn run(cli: Cli) -> Result<()> {
     let socket = cli.socket;
 
     let req = match cli.command {
@@ -185,4 +240,41 @@ async fn main() -> Result<()> {
         print(call(&socket, &req).await?)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use streamctl_telemetry::testing::{capture, Capture};
+
+    #[test]
+    fn request_line_carries_the_current_trace() {
+        let cap = capture();
+        let span = tracing::info_span!("streamctl.command", command = "status");
+        let line = span.in_scope(|| encode_request(&Request::Status)).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(v["type"], "status");
+        let tp = v["traceparent"].as_str().expect("traceparent present");
+        drop(span);
+        let spans = cap.spans_named("streamctl.command");
+        assert!(tp.contains(&spans[0].span_context.trace_id().to_string()), "{tp}");
+    }
+
+    #[test]
+    fn request_line_is_plain_without_a_span() {
+        let _cap = capture();
+        let line = encode_request(&Request::Status).unwrap();
+        assert_eq!(String::from_utf8(line).unwrap(), "{\"type\":\"status\"}\n");
+    }
+
+    #[tokio::test]
+    async fn connect_failure_records_ipc_call_span_without_path() {
+        let cap = capture();
+        let sock = Some(PathBuf::from("/nonexistent-dir-xyz/streamctld.sock"));
+        assert!(connect(&sock, &Request::Status).await.is_err());
+        let spans = cap.spans_named("ipc.call");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(Capture::span_attr(&spans[0], "request.type").as_deref(), Some("status"));
+        assert!(!cap.all_text().contains("nonexistent-dir-xyz"));
+    }
 }
