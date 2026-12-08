@@ -1,0 +1,448 @@
+openapi: 3.0.3
+info:
+  title: West Ocean WS-604 clock
+  version: V2.06D
+  description: Interface exposed by the V2.06D stock web UI. Page reads and the WebSocket upgrade were verified
+    on-device. Write requests are described from the served forms. Write responses and routes outside the stock
+    UI were not verified. The submit button adds an empty submit field to ordinary browser form requests.
+servers:
+- url: http://{host}
+  variables:
+    host:
+      default: 192.168.4.1
+      description: Clock setup address or its LAN address.
+paths:
+  /:
+    get:
+      summary: Main menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+    post:
+      summary: Open the main menu from the browser menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+  /clock:
+    get:
+      summary: Browser time calibration page
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+    post:
+      summary: Open the browser time calibration page from the browser menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+  /rc:
+    get:
+      summary: Remote control page
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+    post:
+      summary: Open the remote control page from the browser menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+  /alarm:
+    get:
+      summary: Alarm settings page
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+    post:
+      summary: Open the alarm settings page from the browser menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+  /default:
+    get:
+      summary: Countdown preset settings page
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+    post:
+      summary: Open the countdown preset settings page from the browser menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+  /wifi:
+    get:
+      summary: Wi-Fi and time zone settings page
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+      description: The HTML includes saved Wi-Fi settings, including the password field. Avoid logging or storing
+        this response.
+    post:
+      summary: Open the wi-fi and time zone settings page from the browser menu
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+      description: The HTML includes saved Wi-Fi settings, including the password field. Avoid logging or storing
+        this response.
+  /clockSetup:
+    post:
+      summary: Set the clock from local date and time
+      description: Send the browser local time, with year modulo 100 and Sunday as weekday 0. The request does
+        not contain a time zone or UTC timestamp.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                y:
+                  type: integer
+                  minimum: 0
+                  maximum: 99
+                m:
+                  type: integer
+                  minimum: 1
+                  maximum: 12
+                d:
+                  type: integer
+                  minimum: 1
+                  maximum: 31
+                w:
+                  type: integer
+                  minimum: 0
+                  maximum: 6
+                h:
+                  type: integer
+                  minimum: 0
+                  maximum: 23
+                min:
+                  type: integer
+                  minimum: 0
+                  maximum: 59
+                s:
+                  type: integer
+                  minimum: 0
+                  maximum: 59
+              required:
+              - y
+              - m
+              - d
+              - w
+              - h
+              - min
+              - s
+      responses:
+        default:
+          description: Write response not verified on-device.
+  /alarmSetup:
+    post:
+      summary: Save the alarm settings
+      description: The browser sends both time fields and all weekday fields for every alarm mode.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                mode:
+                  type: integer
+                  enum:
+                  - 1
+                  - 2
+                  - 3
+                  description: 1 daily, 2 hourly, 3 disabled.
+                utime:
+                  type: string
+                  pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+                  description: Daily alarm time in HH:MM.
+                umin:
+                  type: integer
+                  minimum: 0
+                  maximum: 59
+                week1:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Monday. Send one field with value 0 when unchecked. When checked, send two fields
+                    with the same name, value 1 followed by value 0, as the browser does.
+                week2:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Tuesday. Send one field with value 0 when unchecked. When checked, send two
+                    fields with the same name, value 1 followed by value 0, as the browser does.
+                week3:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Wednesday. Send one field with value 0 when unchecked. When checked, send two
+                    fields with the same name, value 1 followed by value 0, as the browser does.
+                week4:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Thursday. Send one field with value 0 when unchecked. When checked, send two
+                    fields with the same name, value 1 followed by value 0, as the browser does.
+                week5:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Friday. Send one field with value 0 when unchecked. When checked, send two fields
+                    with the same name, value 1 followed by value 0, as the browser does.
+                week6:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Saturday. Send one field with value 0 when unchecked. When checked, send two
+                    fields with the same name, value 1 followed by value 0, as the browser does.
+                week7:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Sunday. Send one field with value 0 when unchecked. When checked, send two fields
+                    with the same name, value 1 followed by value 0, as the browser does.
+              required:
+              - mode
+              - utime
+              - umin
+              - week1
+              - week2
+              - week3
+              - week4
+              - week5
+              - week6
+              - week7
+            encoding:
+              week1:
+                style: form
+                explode: true
+              week2:
+                style: form
+                explode: true
+              week3:
+                style: form
+                explode: true
+              week4:
+                style: form
+                explode: true
+              week5:
+                style: form
+                explode: true
+              week6:
+                style: form
+                explode: true
+              week7:
+                style: form
+                explode: true
+      responses:
+        default:
+          description: Write response not verified on-device.
+  /defaultSetup:
+    post:
+      summary: Save countdown presets
+      description: Field ranges follow the stock form.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                m22:
+                  type: integer
+                  minimum: 0
+                  maximum: 99
+                  description: M2 seconds.
+                m21:
+                  type: integer
+                  minimum: 0
+                  maximum: 99
+                  description: M2 hundredths of a second.
+                m32:
+                  type: integer
+                  minimum: 0
+                  maximum: 99
+                  description: M3 minutes.
+                m31:
+                  type: integer
+                  minimum: 0
+                  maximum: 59
+                  description: M3 seconds.
+                m42:
+                  type: integer
+                  minimum: 0
+                  maximum: 99
+                  description: M4 hours.
+                m41:
+                  type: integer
+                  minimum: 0
+                  maximum: 59
+                  description: M4 minutes.
+              required:
+              - m22
+              - m21
+              - m32
+              - m31
+              - m42
+              - m41
+      responses:
+        default:
+          description: Write response not verified on-device.
+  /wifiSetup:
+    post:
+      summary: Save Wi-Fi and time zone settings
+      description: The vendor guide calls for power cycling the clock after saving Wi-Fi settings.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                ssid:
+                  type: string
+                  minLength: 1
+                  maxLength: 25
+                passwd:
+                  type: string
+                  minLength: 1
+                  maxLength: 25
+                  format: password
+                autodst:
+                  type: array
+                  items:
+                    type: integer
+                    enum:
+                    - 0
+                    - 1
+                  minItems: 1
+                  maxItems: 2
+                  description: Automatic US daylight saving time. Send one field with value 0 when unchecked.
+                    When checked, send two fields with the same name, value 1 followed by value 0, as the browser
+                    does.
+                zone:
+                  type: integer
+                  minimum: 0
+                  maximum: 23
+                  description: UTC offset in whole hours plus 11. For example, 6 represents UTC-05:00.
+              required:
+              - ssid
+              - passwd
+              - autodst
+              - zone
+            encoding:
+              autodst:
+                style: form
+                explode: true
+      responses:
+        default:
+          description: Write response not verified on-device.
+  /update:
+    get:
+      summary: Open the firmware upload form
+      responses:
+        '200':
+          $ref: '#/components/responses/HtmlPage'
+        '401': &id001
+          description: HTTP Basic authentication required. The observed challenge uses realm Login Required.
+      security:
+      - firmwareLogin: []
+    post:
+      summary: Upload firmware
+      security:
+      - firmwareLogin: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                update:
+                  type: string
+                  format: binary
+              required:
+              - update
+      responses:
+        default:
+          description: Upload response not verified on-device.
+        '401': *id001
+components:
+  responses:
+    HtmlPage:
+      description: Clock web page.
+      content:
+        text/html:
+          schema:
+            type: string
+  securitySchemes:
+    firmwareLogin:
+      type: http
+      scheme: basic
+x-websocket:
+  url: ws://{host}:81/
+  handshakeStatus: 101
+  serverHeader: arduino-WebSocketsServer
+  description: 'The browser sends one text frame per button press. Each frame is a literal # followed by the
+    decimal button code. No command frames were sent during verification. Server messages and command acknowledgements
+    are unspecified.'
+  buttonCodes:
+    Mute: 57885
+    ON/OFF: 41565
+    '1': 12495
+    '2': 6375
+    '3': 31365
+    '4': 4335
+    '5': 14535
+    '6': 23205
+    '7': 17085
+    '8': 19125
+    '9': 21165
+    <-: 25245
+    '0': 26775
+    ':': 45135
+    M1: 57375
+    M2: 45645
+    M3: 22695
+    M4: 59415
+    Mode-: 765
+    12/24: 8925
+    Num-: 36975
+    Mode+: 49725
+    Play/Pause: 39015
+    Num+: 43095
