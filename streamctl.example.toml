@@ -29,18 +29,22 @@ color = "#2a9d8f"
 # [plugins.ws604]
 # host = "clock.example.com"
 #
-# Stopwatch on one key. A tap enters stopwatch mode the first time (pressing the
-# `enter` buttons), then each tap presses `toggle` (start/pause). Holding presses
-# the `buttons` that return to the normal clock and starts over. The daemon only
-# remembers which mode it put the clock in: a daemon restart, or using the
-# physical remote, makes that guess wrong, and a long press always resyncs it.
-# Find the right button names with:
+# Stopwatch on one key (verified on a real WS-604, see docs/ws604-remote-behavior.md).
+# The first tap goes to the clock's mode 6 (MM:SS count-up, to 99:59), from any
+# state: `m1` first, then Mode+ five times (the clock starts counting from mode 1),
+# then Play/Pause to confirm. Each tap after that presses `toggle` (start / pause).
+# Holding returns to the normal clock; the next tap re-enters mode 6 from zero,
+# which is also how you reset. For a seconds-only stopwatch (stops at 99.99 s) use
+# four Mode+ presses (mode 5), for HH:MM six (mode 7).
+# The daemon only remembers which mode it put the clock in: a daemon restart, or
+# using the physical remote, makes that guess wrong, and a long press resyncs it.
+# Try buttons out with:
 #   cargo run -p ws604 --example button -- clock.example.com mode_plus
 #
 # [keys.4]
 # color = "#2a9d8f"
-# press      = { plugin = "ws604", action = "stopwatch",  args = { enter = ["mode_plus"], toggle = "play_pause" } }
-# long_press = { plugin = "ws604", action = "clock_mode", args = { buttons = ["mode_minus"] } }
+# press      = { plugin = "ws604", action = "stopwatch",  args = { enter = ["m1", "mode_plus", "mode_plus", "mode_plus", "mode_plus", "mode_plus", "play_pause"], toggle = "play_pause" } }
+# long_press = { plugin = "ws604", action = "clock_mode", args = { buttons = ["m1"] } }
 #
 # Other ws604 actions: button {name}, buttons {names}, sync_time,
 # set_alarm {mode = "daily", time = "07:30", days = ["mon", "fri"]},
