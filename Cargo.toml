@@ -11,6 +11,7 @@ rust-version = "1.80"
 
 [workspace.dependencies]
 streamctl-core = { path = "crates/streamctl-core" }
+streamctl-telemetry = { path = "crates/streamctl-telemetry" }
 ws604 = { path = "crates/ws604" }
 
 anyhow = "1"
@@ -27,6 +28,11 @@ thiserror = "2"
 toml = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "process", "net", "io-util", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio-current-thread"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics", "logs"] }
+opentelemetry-appender-tracing = "0.33"
+tracing-opentelemetry = "0.34"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
