@@ -490,7 +490,7 @@ mod tests {
     async fn key_press_is_a_root_span_even_inside_a_session() {
         let cap = capture();
         let session = info_span!("device.session");
-        let h = async { run_action_with(4, "press", &plugin_action(), &registry(false), Duration::from_secs(1)).unwrap() }.instrument(session).await;
+        let h = session.in_scope(|| run_action_with(4, "press", &plugin_action(), &registry(false), Duration::from_secs(1)).unwrap());
         h.await.unwrap();
         let press = cap.spans_named("key.press");
         assert_eq!(press[0].parent_span_id, opentelemetry::trace::SpanId::INVALID);
