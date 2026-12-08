@@ -1,4 +1,5 @@
 mod device;
+mod plugins;
 mod server;
 mod state;
 
@@ -18,11 +19,13 @@ async fn main() -> Result<()> {
 
     let shared = Arc::new(state::Shared::new());
     match state::load_saved() {
-        Ok(Some((brightness, keys))) => {
+        Ok(Some((brightness, built))) => {
             info!("restored last applied config");
             let mut inner = shared.inner.lock().await;
             inner.brightness = brightness;
-            inner.keys = keys;
+            inner.keys = built.keys;
+            inner.plugins = built.plugins;
+            inner.plugin_cfg = built.plugin_cfg;
         }
         Ok(None) => {}
         Err(e) => tracing::warn!("ignoring saved config: {e:#}"),

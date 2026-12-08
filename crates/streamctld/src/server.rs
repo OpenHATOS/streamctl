@@ -95,7 +95,7 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
                     anyhow::bail!("key {k} out of range (deck has {})", info.key_count);
                 }
             }
-            let keys = tokio::task::spawn_blocking({
+            let built = tokio::task::spawn_blocking({
                 let config = config.clone();
                 move || build_keys(&config)
             })
@@ -103,7 +103,9 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
 
             let old = inner.config();
             inner.brightness = config.effective_brightness();
-            inner.keys = keys;
+            inner.keys = built.keys;
+            inner.plugins = built.plugins;
+            inner.plugin_cfg = built.plugin_cfg;
             let new = inner.config();
 
             if let Some((dev, _)) = &inner.device {

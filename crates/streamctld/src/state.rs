@@ -4,7 +4,9 @@ use std::path::Path;
 use anyhow::{ensure, Context, Result};
 use elgato_streamdeck::AsyncStreamDeck;
 use image::{DynamicImage, RgbImage};
-use streamctl_core::{Config, DeviceInfo, Event, KeyConfig, KeySource, DEFAULT_BRIGHTNESS};
+use streamctl_core::{Config, DeviceInfo, Event, KeyAction, KeyConfig, KeySource, DEFAULT_BRIGHTNESS};
+
+use crate::plugins::{self, Registry};
 use tokio::sync::{broadcast, Mutex};
 
 /// What one key should show and do.
@@ -12,8 +14,8 @@ use tokio::sync::{broadcast, Mutex};
 pub struct KeyState {
     pub source: Option<KeySource>,
     pub image: Option<DynamicImage>,
-    pub press: Option<Vec<String>>,
-    pub long_press: Option<Vec<String>>,
+    pub press: Option<KeyAction>,
+    pub long_press: Option<KeyAction>,
     pub long_press_ms: Option<u32>,
 }
 
@@ -23,6 +25,9 @@ pub struct Inner {
     pub brightness: u8,
     /// Desired key contents, redrawn whenever the deck (re)connects.
     pub keys: BTreeMap<u8, KeyState>,
+    /// Running plugins, and the `[plugins.*]` tables they were built from.
+    pub plugins: Registry,
+    pub plugin_cfg: BTreeMap<String, serde_json::Value>,
     /// The connected deck, if any.
     pub device: Option<(AsyncStreamDeck, DeviceInfo)>,
 }
@@ -48,7 +53,7 @@ impl Inner {
                 (k, kc)
             })
             .collect();
-        Config { brightness: Some(self.brightness), keys }
+        Config { brightness: Some(self.brightness), keys, plugins: self.plugin_cfg.clone() }
     }
 }
 
@@ -61,7 +66,13 @@ impl Shared {
     pub fn new() -> Self {
         let (events, _) = broadcast::channel(64);
         Self {
-            inner: Mutex::new(Inner { brightness: DEFAULT_BRIGHTNESS, keys: BTreeMap::new(), device: None }),
+            inner: Mutex::new(Inner {
+                brightness: DEFAULT_BRIGHTNESS,
+                keys: BTreeMap::new(),
+                plugins: Registry::new(),
+                plugin_cfg: BTreeMap::new(),
+                device: None,
+            }),
             events,
         }
     }
@@ -84,8 +95,10 @@ pub fn load_source(source: &KeySource) -> Result<DynamicImage> {
 
 /// Validate `config` and load every image it needs. Blocking (reads files).
 /// Nothing is changed on failure, so a bad config can never half-apply.
-pub fn build_keys(config: &Config) -> Result<BTreeMap<u8, KeyState>> {
+pub fn build_keys(config: &Config) -> Result<Built> {
     config.validate()?;
+    let plugins = plugins::build(config)?;
+    plugins::check_keys(config, &plugins)?;
     let mut keys = BTreeMap::new();
     for (&k, kc) in &config.keys {
         let source = kc.source();
@@ -98,11 +111,24 @@ pub fn build_keys(config: &Config) -> Result<BTreeMap<u8, KeyState>> {
                 long_press_ms: kc.long_press_ms,
             });
     }
-    Ok(keys)
+    Ok(Built { keys, plugins, plugin_cfg: config.plugins.clone() })
+}
+
+/// A validated config, ready to install.
+pub struct Built {
+    pub keys: BTreeMap<u8, KeyState>,
+    pub plugins: Registry,
+    pub plugin_cfg: BTreeMap<String, serde_json::Value>,
 }
 
 /// Human-readable difference between two normalised configs.
 pub fn diff(old: &Config, new: &Config) -> Vec<String> {
+    fn action(a: &KeyAction) -> String {
+        match a {
+            KeyAction::Command(argv) => argv.join(" "),
+            KeyAction::Plugin(c) => format!("{}:{}", c.plugin, c.action),
+        }
+    }
     fn desc(k: &KeyConfig) -> String {
         let mut parts = vec![];
         if let Some(c) = &k.color {
@@ -112,10 +138,10 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
             parts.push(format!("image {}", i.display()));
         }
         if let Some(p) = &k.press {
-            parts.push(format!("press {}", p.join(" ")));
+            parts.push(format!("press {}", action(p)));
         }
         if let Some(p) = &k.long_press {
-            parts.push(format!("long_press {}", p.join(" ")));
+            parts.push(format!("long_press {}", action(p)));
         }
         if parts.is_empty() { "blank".into() } else { parts.join(", ") }
     }
@@ -127,6 +153,9 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
             old.effective_brightness(),
             new.effective_brightness()
         ));
+    }
+    if old.plugins != new.plugins {
+        out.push("plugins: settings changed".into());
     }
     let all: std::collections::BTreeSet<_> = old.keys.keys().chain(new.keys.keys()).copied().collect();
     for k in all {
@@ -151,11 +180,41 @@ pub fn persist(config: &Config) -> Result<()> {
     Ok(())
 }
 
-pub fn load_saved() -> Result<Option<(u8, BTreeMap<u8, KeyState>)>> {
+pub fn load_saved() -> Result<Option<(u8, Built)>> {
     let path = streamctl_core::saved_config_path()?;
     if !Path::new(&path).exists() {
         return Ok(None);
     }
     let config = Config::from_toml(&std::fs::read_to_string(&path)?)?;
     Ok(Some((config.effective_brightness(), build_keys(&config)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_config_survives_build_and_save() {
+        let toml = r#"
+[plugins.ws604]
+host = "clock.example"
+
+[keys.4]
+press = { plugin = "ws604", action = "stopwatch", args = { enter = ["mode_plus"], toggle = "play_pause" } }
+long_press = { plugin = "ws604", action = "clock_mode", args = { buttons = ["mode_minus"] } }
+"#;
+        let config = Config::from_toml(toml).unwrap();
+        let built = build_keys(&config).unwrap();
+        let inner = Inner {
+            brightness: 50,
+            keys: built.keys,
+            plugins: built.plugins,
+            plugin_cfg: built.plugin_cfg,
+            device: None,
+        };
+        let mut expected = config.clone();
+        expected.brightness = Some(50);
+        assert_eq!(inner.config(), expected);
+        assert_eq!(Config::from_toml(&inner.config().to_toml()).unwrap(), expected);
+    }
 }
