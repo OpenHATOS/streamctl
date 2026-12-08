@@ -4,13 +4,17 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use elgato_streamdeck::asynchronous::{list_devices_async, refresh_device_list_async};
 use elgato_streamdeck::{new_hidapi, AsyncStreamDeck, DeviceStateUpdate};
 use streamctl_core::{DeviceInfo, Event, KeyAction, Plugin, PluginCall, DEFAULT_LONG_PRESS_MS};
+use opentelemetry::KeyValue;
+use streamctl_telemetry::{hash_serial, metrics};
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
-use tracing::{info, warn};
+use tracing::field::Empty;
+use tracing::{info, info_span, warn, Instrument};
 
 use crate::plugins::Registry;
 use crate::state::Shared;
@@ -38,12 +42,31 @@ pub async fn run(shared: Arc<Shared>) {
         } else if let Some((kind, serial)) = list_devices_async(&hid).into_iter().next() {
             match AsyncStreamDeck::connect(&hid, kind, &serial) {
                 Ok(dev) => session(&shared, dev, serial).await,
-                Err(e) => warn!("found {kind:?} ({serial}) but cannot open it: {e}"),
+                Err(e) => warn!("found {kind:?} ({}) but cannot open it: {e}", hash_serial(&serial)),
             }
         }
         sleep(SCAN_INTERVAL).await;
     }
 }
+
+/// Telemetry for a deck coming online. The raw serial never leaves the
+/// process in telemetry: only a short hash of it.
+fn record_connect(info: &DeviceInfo, reconnect: bool) {
+    info!(model = %info.model, serial_hash = %hash_serial(&info.serial), reconnect, "deck connected");
+    let m = metrics();
+    m.deck_connected.add(1, &[]);
+    if reconnect {
+        m.deck_reconnects.add(1, &[]);
+    }
+}
+
+fn record_disconnect(info: &DeviceInfo) {
+    info!(model = %info.model, serial_hash = %hash_serial(&info.serial), "deck disconnected");
+    metrics().deck_connected.add(-1, &[]);
+}
+
+/// Whether a deck has been connected earlier in this process.
+static CONNECTED_BEFORE: AtomicBool = AtomicBool::new(false);
 
 async fn session(shared: &Shared, dev: AsyncStreamDeck, serial: String) {
     let kind = dev.kind();
@@ -54,7 +77,11 @@ async fn session(shared: &Shared, dev: AsyncStreamDeck, serial: String) {
         columns: kind.column_count(),
         rows: kind.row_count(),
     };
-    info!(model = %info.model, serial = %info.serial, "deck connected");
+    let span = info_span!("device.session", model = %info.model, serial_hash = %hash_serial(&info.serial));
+    run_session(shared, dev, info).instrument(span).await
+}
+
+async fn run_session(shared: &Shared, dev: AsyncStreamDeck, info: DeviceInfo) {
 
     // Redraw the saved layout, then publish the device, all under one lock.
     {
@@ -65,7 +92,8 @@ async fn session(shared: &Shared, dev: AsyncStreamDeck, serial: String) {
         }
         inner.device = Some((dev.clone(), info.clone()));
     }
-    let _ = shared.events.send(Event::DeviceConnected { device: info });
+    record_connect(&info, CONNECTED_BEFORE.swap(true, Ordering::SeqCst));
+    let _ = shared.events.send(Event::DeviceConnected { device: info.clone() });
 
     let reader = dev.get_reader();
     let mut held: HashMap<u8, Held> = HashMap::new();
@@ -99,7 +127,7 @@ async fn session(shared: &Shared, dev: AsyncStreamDeck, serial: String) {
     }
     shared.inner.lock().await.device = None;
     let _ = shared.events.send(Event::DeviceDisconnected);
-    info!("deck disconnected");
+    record_disconnect(&info);
 }
 
 async fn restore(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Result<(), elgato_streamdeck::StreamDeckError> {
@@ -121,7 +149,8 @@ pub async fn draw_keys(dev: &AsyncStreamDeck, inner: &crate::state::Inner) -> Re
 
 /// Run a command detached, without a shell.
 fn spawn_command(key: u8, what: &str, argv: &[String]) {
-    info!(key, what, ?argv, "running command");
+    // Program name only: arguments can hold secrets and must not reach telemetry.
+    info!(key, what, program = %argv[0], "running command");
     match tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(std::process::Stdio::null())
@@ -141,31 +170,122 @@ fn spawn_command(key: u8, what: &str, argv: &[String]) {
     }
 }
 
-/// Run what a key is set to do, without blocking the key loop.
-fn run_action(key: u8, what: &str, action: &KeyAction, plugins: &Registry) {
+/// Run what a key is set to do, without blocking the key loop. A plugin
+/// action runs in a spawned task, whose handle is returned (tests await it).
+fn run_action(key: u8, what: &str, action: &KeyAction, plugins: &Registry) -> Option<JoinHandle<()>> {
+    run_action_with(key, what, action, plugins, ACTION_TIMEOUT)
+}
+
+/// Spans and metrics carry the key, tap/long, and the plugin and action
+/// names: never arguments, argv or hosts.
+fn run_action_with(key: u8, what: &str, action: &KeyAction, plugins: &Registry, limit: Duration) -> Option<JoinHandle<()>> {
+    let kind = if what == "long_press" { "long" } else { "tap" };
+    let (action_kind, plugin_name, plugin_action) = match action {
+        KeyAction::Command(_) => ("command", "", ""),
+        KeyAction::Plugin(c) => ("plugin", c.plugin.as_str(), c.action.as_str()),
+    };
+    let span = info_span!("key.press", key, kind, action_kind, plugin = plugin_name, plugin.action = plugin_action, command.program = Empty);
+    metrics().key_presses.add(
+        1,
+        &[
+            KeyValue::new("key", key.to_string()),
+            KeyValue::new("kind", kind),
+            KeyValue::new("action_kind", action_kind),
+            KeyValue::new("plugin", plugin_name.to_owned()),
+            KeyValue::new("plugin.action", plugin_action.to_owned()),
+        ],
+    );
     match action {
-        KeyAction::Command(argv) => spawn_command(key, what, argv),
+        KeyAction::Command(argv) => {
+            span.record("command.program", argv[0].as_str());
+            span.in_scope(|| info_span!("action.run").in_scope(|| spawn_command(key, what, argv)));
+            None
+        }
         KeyAction::Plugin(call) => {
             let Some(plugin) = plugins.get(&call.plugin).cloned() else {
                 warn!(key, "{what}: plugin {:?} is not configured", call.plugin);
-                return;
+                record_action(call, &Outcome::Error("plugin not configured".into()), Instant::now());
+                return None;
             };
-            info!(key, what, plugin = %call.plugin, action = %call.action, "running plugin action");
             let (call, what) = (call.clone(), what.to_owned());
-            tokio::spawn(async move {
-                if let Err(e) = call_plugin(plugin.as_ref(), &call, ACTION_TIMEOUT).await {
-                    warn!(key, "{what} {}:{} failed: {e}", call.plugin, call.action);
+            let work = async move {
+                info!(key, what = %what, plugin = %call.plugin, action = %call.action, "running plugin action");
+                let outcome = call_plugin(plugin.as_ref(), &call, limit).instrument(info_span!("action.run")).await;
+                if let Some(msg) = outcome.failure() {
+                    warn!(key, "{what} {}:{} failed: {msg}", call.plugin, call.action);
                 }
-            });
+            };
+            Some(tokio::spawn(work.instrument(span)))
         }
     }
 }
 
-async fn call_plugin(plugin: &dyn Plugin, call: &PluginCall, limit: Duration) -> Result<(), String> {
-    match tokio::time::timeout(limit, plugin.invoke(&call.action, &call.args)).await {
-        Ok(r) => r.map_err(|e| e.to_string()),
-        Err(_) => Err(format!("timed out after {limit:?}")),
+/// How a plugin call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Ok,
+    Error(String),
+    Timeout(Duration),
+}
+
+impl Outcome {
+    fn label(&self) -> &'static str {
+        match self {
+            Outcome::Ok => "ok",
+            Outcome::Error(_) => "error",
+            Outcome::Timeout(_) => "timeout",
+        }
     }
+
+    fn failure(&self) -> Option<String> {
+        match self {
+            Outcome::Ok => None,
+            Outcome::Error(e) => Some(e.clone()),
+            Outcome::Timeout(t) => Some(format!("timed out after {t:?}")),
+        }
+    }
+}
+
+/// Which WS-604 request a plugin action amounts to, for the `ws604.*` metrics.
+fn ws604_operation(action: &str) -> &'static str {
+    match action {
+        "button" | "buttons" | "stopwatch" | "clock_mode" => "button",
+        "sync_time" => "set_time",
+        "set_alarm" => "set_alarm",
+        "set_presets" => "set_presets",
+        _ => "other",
+    }
+}
+
+fn record_action(call: &PluginCall, outcome: &Outcome, started: Instant) {
+    let secs = started.elapsed().as_secs_f64();
+    let m = metrics();
+    let attrs = [
+        KeyValue::new("plugin", call.plugin.clone()),
+        KeyValue::new("plugin.action", call.action.clone()),
+        KeyValue::new("outcome", outcome.label()),
+    ];
+    m.action_duration.record(secs, &attrs);
+    if !matches!(outcome, Outcome::Ok) {
+        m.action_errors.add(1, &attrs);
+    }
+    if call.plugin == "ws604" {
+        let w = [KeyValue::new("operation", ws604_operation(&call.action)), KeyValue::new("outcome", outcome.label())];
+        m.ws604_requests.add(1, &w);
+        m.ws604_duration.record(secs, &w);
+    }
+}
+
+/// Invoke the plugin with a time limit, and record how it went.
+async fn call_plugin(plugin: &dyn Plugin, call: &PluginCall, limit: Duration) -> Outcome {
+    let started = Instant::now();
+    let outcome = match tokio::time::timeout(limit, plugin.invoke(&call.action, &call.args)).await {
+        Ok(Ok(())) => Outcome::Ok,
+        Ok(Err(e)) => Outcome::Error(e.to_string()),
+        Err(_) => Outcome::Timeout(limit),
+    };
+    record_action(call, &outcome, started);
+    outcome
 }
 
 /// A key that is down and has a `long_press`: either the timer is still
@@ -189,7 +309,7 @@ async fn key_down(shared: &Shared, held: &mut HashMap<u8, Held>, key: u8) {
     match state.long_press {
         None => {
             if let Some(action) = &state.press {
-                run_action(key, "press", action, &plugins);
+                let _ = run_action(key, "press", action, &plugins);
             }
         }
         Some(long) => {
@@ -199,7 +319,7 @@ async fn key_down(shared: &Shared, held: &mut HashMap<u8, Held>, key: u8) {
             let timer = tokio::spawn(async move {
                 sleep(Duration::from_millis(ms.into())).await;
                 flag.store(true, Ordering::SeqCst);
-                run_action(key, "long_press", &long, &plugins);
+                let _ = run_action(key, "long_press", &long, &plugins);
             });
             if let Some(old) = held.insert(key, Held { timer, fired }) {
                 old.timer.abort();
@@ -217,7 +337,7 @@ async fn key_up(shared: &Shared, held: &mut HashMap<u8, Held>, key: u8) {
             (inner.keys.get(&key).and_then(|k| k.press.clone()), inner.plugins.clone())
         };
         if let Some(action) = press {
-            run_action(key, "press", &action, &plugins);
+            let _ = run_action(key, "press", &action, &plugins);
         }
     }
 }
@@ -227,6 +347,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use streamctl_core::{Args, BoxFuture, PluginError};
+    use streamctl_telemetry::testing::{capture, Capture};
 
     struct Fake {
         calls: AtomicUsize,
@@ -257,11 +378,100 @@ mod tests {
     async fn plugin_call_runs_and_times_out_without_blocking_the_next() {
         let _cap = streamctl_telemetry::testing::capture();
         let slow = Fake { calls: AtomicUsize::new(0), hang: true };
-        let err = call_plugin(&slow, &call(), Duration::from_millis(50)).await.unwrap_err();
-        assert!(err.contains("timed out"), "{err}");
+        let out = call_plugin(&slow, &call(), Duration::from_millis(50)).await;
+        assert!(matches!(out, Outcome::Timeout(_)), "{out:?}");
+        assert!(out.failure().unwrap().contains("timed out"));
 
         let fast = Fake { calls: AtomicUsize::new(0), hang: false };
-        call_plugin(&fast, &call(), Duration::from_millis(50)).await.unwrap();
+        assert_eq!(call_plugin(&fast, &call(), Duration::from_millis(50)).await, Outcome::Ok);
         assert_eq!(fast.calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn registry(hang: bool) -> Registry {
+        let mut r = Registry::new();
+        r.insert("fake".into(), Arc::new(Fake { calls: AtomicUsize::new(0), hang }));
+        r
+    }
+
+    fn plugin_action() -> KeyAction {
+        KeyAction::Plugin(call())
+    }
+
+    #[tokio::test]
+    async fn plugin_press_records_span_chain_and_metrics() {
+        let cap = capture();
+        let h = run_action_with(4, "press", &plugin_action(), &registry(false), Duration::from_secs(1)).unwrap();
+        h.await.unwrap();
+        let press = cap.spans_named("key.press");
+        assert_eq!(press.len(), 1);
+        assert_eq!(Capture::span_attr(&press[0], "key").as_deref(), Some("4"));
+        assert_eq!(Capture::span_attr(&press[0], "kind").as_deref(), Some("tap"));
+        assert_eq!(Capture::span_attr(&press[0], "plugin").as_deref(), Some("fake"));
+        let run = cap.spans_named("action.run");
+        assert_eq!(run.len(), 1);
+        assert_eq!(run[0].parent_span_id, press[0].span_context.span_id());
+        assert_eq!(cap.counter("streamctl.key.presses", &[("key", "4"), ("kind", "tap")]), 1);
+        assert_eq!(cap.histogram_count("streamctl.action.duration", &[("outcome", "ok")]), 1);
+        assert_eq!(cap.counter("streamctl.action.errors", &[]), 0);
+    }
+
+    #[tokio::test]
+    async fn long_press_is_labelled_long() {
+        let cap = capture();
+        run_action_with(2, "long_press", &plugin_action(), &registry(false), Duration::from_secs(1)).unwrap().await.unwrap();
+        assert_eq!(cap.counter("streamctl.key.presses", &[("kind", "long")]), 1);
+    }
+
+    #[tokio::test]
+    async fn timed_out_action_counts_an_error() {
+        let cap = capture();
+        run_action_with(1, "press", &plugin_action(), &registry(true), Duration::from_millis(50)).unwrap().await.unwrap();
+        assert_eq!(cap.counter("streamctl.action.errors", &[("outcome", "timeout")]), 1);
+        assert_eq!(cap.histogram_count("streamctl.action.duration", &[("outcome", "timeout")]), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_plugin_counts_an_error() {
+        let cap = capture();
+        assert!(run_action_with(1, "press", &plugin_action(), &Registry::new(), Duration::from_secs(1)).is_none());
+        assert_eq!(cap.counter("streamctl.action.errors", &[("outcome", "error")]), 1);
+    }
+
+    #[tokio::test]
+    async fn ws604_actions_feed_ws604_metrics() {
+        let cap = capture();
+        let c = PluginCall { plugin: "ws604".into(), action: "sync_time".into(), args: Args::new() };
+        let mut r = Registry::new();
+        r.insert("ws604".into(), Arc::new(Fake { calls: AtomicUsize::new(0), hang: false }));
+        run_action_with(3, "press", &KeyAction::Plugin(c), &r, Duration::from_secs(1)).unwrap().await.unwrap();
+        assert_eq!(cap.counter("ws604.requests", &[("operation", "set_time"), ("outcome", "ok")]), 1);
+        assert_eq!(cap.histogram_count("ws604.request.duration", &[("operation", "set_time")]), 1);
+    }
+
+    #[tokio::test]
+    async fn command_press_leaks_no_arguments() {
+        let cap = capture();
+        let action = KeyAction::Command(vec!["true".into(), "--token=TOPSECRET".into()]);
+        assert!(run_action_with(5, "press", &action, &Registry::new(), Duration::from_secs(1)).is_none());
+        let press = cap.spans_named("key.press");
+        assert_eq!(Capture::span_attr(&press[0], "command.program").as_deref(), Some("true"));
+        assert_eq!(cap.counter("streamctl.key.presses", &[("action_kind", "command")]), 1);
+        let text = cap.all_text();
+        assert!(!text.contains("TOPSECRET"), "{text}");
+    }
+
+    #[test]
+    fn connect_records_hash_not_serial_and_tracks_reconnects() {
+        let cap = capture();
+        let info = DeviceInfo { model: "Mk2".into(), serial: "A00DA5091251MF".into(), key_count: 15, columns: 5, rows: 3 };
+        record_connect(&info, false);
+        record_connect(&info, true);
+        assert_eq!(cap.up_down("streamctl.deck.connected", &[]), 2);
+        assert_eq!(cap.counter("streamctl.deck.reconnects", &[]), 1);
+        record_disconnect(&info);
+        assert_eq!(cap.up_down("streamctl.deck.connected", &[]), 1);
+        let text = cap.all_text();
+        assert!(!text.contains("A00DA5091251MF"), "{text}");
+        assert!(text.contains(&hash_serial("A00DA5091251MF")), "{text}");
     }
 }
