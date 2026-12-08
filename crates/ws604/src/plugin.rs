@@ -263,7 +263,7 @@ mod tests {
     }
 
     fn plugin(port: u16) -> Ws604Plugin {
-        Ws604Plugin::from_client(Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port))
+        Ws604Plugin::from_client(Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::ZERO))
     }
 
     fn stopwatch_args() -> Args {
