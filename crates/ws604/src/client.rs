@@ -10,6 +10,9 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::{alarm_setup, clock_setup, default_setup, Alarm, Button, Error, Presets};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to keep the connection open after sending a button. The clock
+/// ignores a press if the connection closes right behind it (seen on V2.06D).
+const DEFAULT_LINGER: Duration = Duration::from_millis(500);
 
 /// Talks to one clock. Cheap to clone; every call opens its own connection.
 #[derive(Debug, Clone)]
@@ -18,6 +21,7 @@ pub struct Ws604Client {
     http_port: u16,
     ws_port: u16,
     timeout: Duration,
+    linger: Duration,
 }
 
 impl Ws604Client {
@@ -27,7 +31,7 @@ impl Ws604Client {
         if bad {
             return Err(Error::BadHost(host.into()));
         }
-        Ok(Self { host: host.into(), http_port: 80, ws_port: 81, timeout: DEFAULT_TIMEOUT })
+        Ok(Self { host: host.into(), http_port: 80, ws_port: 81, timeout: DEFAULT_TIMEOUT, linger: DEFAULT_LINGER })
     }
 
     #[doc(hidden)]
@@ -43,12 +47,19 @@ impl Ws604Client {
         self
     }
 
+    #[doc(hidden)]
+    pub fn with_linger(mut self, t: Duration) -> Self {
+        self.linger = t;
+        self
+    }
+
     /// Press one button of the stock remote.
     pub async fn send_button(&self, b: Button) -> Result<(), Error> {
         let url = format!("ws://{}:{}/", self.host, self.ws_port);
         timeout(self.timeout, async {
             let (mut ws, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| Error::Ws(e.to_string()))?;
             ws.send(Message::text(b.frame())).await.map_err(|e| Error::Ws(e.to_string()))?;
+            tokio::time::sleep(self.linger).await;
             let _ = ws.close(None).await;
             Ok(())
         })
@@ -163,9 +174,28 @@ mod tests {
     #[tokio::test]
     async fn send_button_sends_hash_code_frame() {
         let (port, rx) = ws_mock().await;
-        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port);
+        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::ZERO);
         c.send_button(Button::PlayPause).await.unwrap();
         assert_eq!(rx.await.unwrap(), "#39015");
+    }
+
+    #[tokio::test]
+    async fn connection_stays_open_after_the_frame() {
+        use futures_util::StreamExt;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+            ws.next().await; // the frame
+            let got_frame = std::time::Instant::now();
+            ws.next().await; // returns when the client closes
+            let _ = tx.send(got_frame.elapsed());
+        });
+        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::from_millis(300));
+        c.send_button(Button::M1).await.unwrap();
+        assert!(rx.await.unwrap() >= Duration::from_millis(250));
     }
 
     #[tokio::test]
