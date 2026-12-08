@@ -6,6 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
+use tracing::{field::Empty, info_span, Instrument, Span};
 
 use crate::{alarm_setup, clock_setup, default_setup, Alarm, Button, Error, Presets};
 
@@ -60,6 +61,14 @@ impl Ws604Client {
 
     /// Press several buttons in order over one connection, `gap` apart.
     pub async fn send_buttons(&self, list: &[Button], gap: Duration) -> Result<(), Error> {
+        // Spans carry the operation and outcome only: no host, port or button names.
+        let span = info_span!("ws604.send_buttons", operation = "button", button_count = list.len(), outcome = Empty);
+        let result = self.send_buttons_inner(list, gap).instrument(span.clone()).await;
+        finish(&span, &result);
+        result
+    }
+
+    async fn send_buttons_inner(&self, list: &[Button], gap: Duration) -> Result<(), Error> {
         let url = format!("ws://{}:{}/", self.host, self.ws_port);
         let limit = self.timeout + gap * list.len() as u32;
         timeout(limit, async {
@@ -80,20 +89,27 @@ impl Ws604Client {
 
     /// Set the clock to `t` (local date and time).
     pub async fn set_time(&self, t: NaiveDateTime) -> Result<(), Error> {
-        self.post("/clockSetup", &clock_setup(t)).await
+        self.post("set_time", "/clockSetup", &clock_setup(t)).await
     }
 
     pub async fn set_alarm(&self, a: &Alarm) -> Result<(), Error> {
-        self.post("/alarmSetup", &alarm_setup(a)?).await
+        self.post("set_alarm", "/alarmSetup", &alarm_setup(a)?).await
     }
 
     pub async fn set_presets(&self, p: &Presets) -> Result<(), Error> {
-        self.post("/defaultSetup", &default_setup(p)?).await
+        self.post("set_presets", "/defaultSetup", &default_setup(p)?).await
     }
 
     /// POST a form. Write replies are unverified on the device, so any
     /// 2xx or 3xx status counts as success; the body is never read.
-    async fn post(&self, path: &str, body: &str) -> Result<(), Error> {
+    async fn post(&self, operation: &'static str, path: &str, body: &str) -> Result<(), Error> {
+        let span = info_span!("ws604.http_post", operation, http.status_code = Empty, outcome = Empty);
+        let result = self.post_inner(path, body).instrument(span.clone()).await;
+        finish(&span, &result);
+        result
+    }
+
+    async fn post_inner(&self, path: &str, body: &str) -> Result<(), Error> {
         let request = format!(
             "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/x-www-form-urlencoded\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -116,6 +132,7 @@ impl Ws604Client {
             let line = String::from_utf8_lossy(buf.split(|&b| b == b'\r').next().unwrap_or_default()).into_owned();
             let status: u16 =
                 line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| Error::Ws(format!("bad status line {line:?}")))?;
+            Span::current().record("http.status_code", status);
             if (200..400).contains(&status) {
                 Ok(())
             } else {
@@ -127,10 +144,24 @@ impl Ws604Client {
     }
 }
 
+/// Record how a request ended on its span; failures also log one warning
+/// (the error text names no host).
+fn finish(span: &Span, result: &Result<(), Error>) {
+    match result {
+        Ok(()) => span.record("outcome", "ok"),
+        Err(Error::Timeout) => span.record("outcome", "timeout"),
+        Err(_) => span.record("outcome", "error"),
+    };
+    if let Err(e) = result {
+        span.in_scope(|| tracing::warn!("ws604 request failed: {e}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+    use streamctl_telemetry::testing::{capture, Capture};
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
 
@@ -274,5 +305,58 @@ mod tests {
             assert!(matches!(Ws604Client::new(h), Err(Error::BadHost(_))), "{h}");
         }
         assert!(Ws604Client::new("clock.example.com").is_ok());
+    }
+
+    #[tokio::test]
+    async fn send_buttons_span_has_no_host_and_records_outcome() {
+        let cap = capture();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let (s, _) = l.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+            while ws.next().await.is_some() {}
+        });
+        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::ZERO);
+        c.send_buttons(&[Button::ModePlus, Button::ModePlus, Button::PlayPause], Duration::from_millis(1)).await.unwrap();
+        let spans = cap.spans_named("ws604.send_buttons");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("ok"));
+        assert_eq!(Capture::span_attr(&spans[0], "button_count").as_deref(), Some("3"));
+        assert_eq!(Capture::span_attr(&spans[0], "operation").as_deref(), Some("button"));
+        let text = cap.all_text();
+        assert!(!text.contains("127.0.0.1") && !text.contains("play_pause") && !text.contains("PlayPause"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn http_error_span_records_status_and_error_outcome() {
+        let cap = capture();
+        let (port, _rx) = http_mock("HTTP/1.1 500 Oops\r\n\r\n").await;
+        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(port, 1);
+        let p = Presets { m2: (1, 1), m3: (1, 1), m4: (1, 1) };
+        assert!(c.set_presets(&p).await.is_err());
+        let spans = cap.spans_named("ws604.http_post");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(Capture::span_attr(&spans[0], "http.status_code").as_deref(), Some("500"));
+        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("error"));
+        assert_eq!(Capture::span_attr(&spans[0], "operation").as_deref(), Some("set_presets"));
+        assert!(cap.log_bodies().iter().any(|b| b.contains("ws604 request failed")));
+        assert!(!cap.all_text().contains("127.0.0.1"));
+    }
+
+    #[tokio::test]
+    async fn timeout_span_outcome() {
+        let cap = capture();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (_s, _) = l.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let c = Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_timeout(Duration::from_millis(200));
+        assert!(matches!(c.send_button(Button::M1).await, Err(Error::Timeout)));
+        let spans = cap.spans_named("ws604.send_buttons");
+        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("timeout"));
     }
 }
