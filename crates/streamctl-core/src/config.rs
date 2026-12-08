@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::KeySource;
+use crate::{Args, KeySource};
 
 pub const DEFAULT_BRIGHTNESS: u8 = 50;
 
@@ -30,6 +30,27 @@ pub struct Config {
     /// Keys not listed here are blank.
     #[serde(default, deserialize_with = "key_map")]
     pub keys: BTreeMap<u8, KeyConfig>,
+    /// Settings for each plugin, by plugin name (`[plugins.<name>]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugins: BTreeMap<String, serde_json::Value>,
+}
+
+/// A call into a plugin: `{ plugin = "ws604", action = "button", args = { ... } }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginCall {
+    pub plugin: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Args::is_empty")]
+    pub args: Args,
+}
+
+/// What a key does: run a command, or call a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeyAction {
+    Command(Vec<String>),
+    Plugin(PluginCall),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,11 +65,11 @@ pub struct KeyConfig {
     /// Command to run when the key is pressed: program followed by arguments.
     /// It is executed directly, not through a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub press: Option<Vec<String>>,
+    pub press: Option<KeyAction>,
     /// Command to run when the key is held. When set, `press` runs on release
     /// of a short press instead of on the initial touch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub long_press: Option<Vec<String>>,
+    pub long_press: Option<KeyAction>,
     /// How long to hold for `long_press`, in milliseconds. Default 500.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_press_ms: Option<u32>,
@@ -132,10 +153,14 @@ impl Config {
                 }
             }
             for (name, cmd) in [("press", &k.press), ("long_press", &k.long_press)] {
-                if let Some(p) = cmd {
-                    if p.is_empty() || p[0].is_empty() {
+                match cmd {
+                    Some(KeyAction::Command(p)) if p.is_empty() || p[0].is_empty() => {
                         return Err(err(&format!("`{name}` needs a program name as its first element")));
                     }
+                    Some(KeyAction::Plugin(c)) if c.plugin.is_empty() || c.action.is_empty() => {
+                        return Err(err(&format!("`{name}` needs a non-empty `plugin` and `action`")));
+                    }
+                    _ => {}
                 }
             }
             if let Some(ms) = k.long_press_ms {
@@ -218,6 +243,53 @@ image = "icons/a.png"
         assert!(Config::from_toml("[keys.0]\nlong_press_ms = 500").is_err());
         assert!(Config::from_toml("[keys.0]\nlong_press = [\"x\"]\nlong_press_ms = 5").is_err());
         assert!(Config::from_toml("[keys.0]\nlong_press = [\"x\"]\nlong_press_ms = 800").is_ok());
+    }
+
+    const PLUGIN_SAMPLE: &str = r##"
+[plugins.ws604]
+host = "clock.example"
+
+[keys.4]
+press = { plugin = "ws604", action = "button", args = { name = "play_pause" } }
+long_press = { plugin = "ws604", action = "sync_time" }
+"##;
+
+    #[test]
+    fn parses_plugin_action() {
+        let c = Config::from_toml(PLUGIN_SAMPLE).unwrap();
+        assert_eq!(c.plugins["ws604"]["host"], "clock.example");
+        match c.keys[&4].press.as_ref().unwrap() {
+            KeyAction::Plugin(p) => {
+                assert_eq!((p.plugin.as_str(), p.action.as_str()), ("ws604", "button"));
+                assert_eq!(p.args["name"], "play_pause");
+            }
+            other => panic!("expected plugin action, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plugin_config_roundtrips_toml_and_json() {
+        let c = Config::from_toml(PLUGIN_SAMPLE).unwrap();
+        assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&j).unwrap(), c);
+    }
+
+    #[test]
+    fn argv_press_still_parses() {
+        let c = Config::from_toml(SAMPLE).unwrap();
+        assert_eq!(c.keys[&0].press, Some(KeyAction::Command(vec!["notify-send".into(), "hi".into()])));
+    }
+
+    #[test]
+    fn rejects_empty_plugin_or_action() {
+        assert!(Config::from_toml("[keys.0]\npress = { plugin = \"\", action = \"a\" }").is_err());
+        assert!(Config::from_toml("[keys.0]\npress = { plugin = \"a\", action = \"\" }").is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_field_in_call() {
+        assert!(Config::from_toml("[keys.0]\npress = { plugin = \"a\", action = \"b\", typo = 1 }").is_err());
     }
 
     #[test]

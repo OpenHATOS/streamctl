@@ -8,7 +8,12 @@
 use std::path::PathBuf;
 
 mod config;
-pub use config::{parse_color, Config, ConfigError, KeyConfig, DEFAULT_BRIGHTNESS, DEFAULT_LONG_PRESS_MS};
+pub use config::{
+    parse_color, Config, ConfigError, KeyAction, KeyConfig, PluginCall, DEFAULT_BRIGHTNESS, DEFAULT_LONG_PRESS_MS,
+};
+
+mod plugin;
+pub use plugin::{Args, BoxFuture, Factory, Plugin, PluginError};
 
 use serde::{Deserialize, Serialize};
 
