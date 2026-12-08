@@ -79,9 +79,17 @@ fn hostname() -> String {
 }
 
 fn resource(service: &'static str) -> Resource {
-    Resource::builder()
-        .with_service_name(service)
-        .with_attributes([KeyValue::new("service.version", env!("CARGO_PKG_VERSION")), KeyValue::new("host.name", hostname())])
+    resource_in(service, &|k| std::env::var(k).ok())
+}
+
+/// The default service name, unless `OTEL_SERVICE_NAME` is set (the builder
+/// reads that itself, but an explicit name would override it).
+fn resource_in(service: &'static str, get: &dyn Fn(&str) -> Option<String>) -> Resource {
+    let mut b = Resource::builder();
+    if !get("OTEL_SERVICE_NAME").is_some_and(|v| !v.trim().is_empty()) {
+        b = b.with_service_name(service);
+    }
+    b.with_attributes([KeyValue::new("service.version", env!("CARGO_PKG_VERSION")), KeyValue::new("host.name", hostname())])
         .build()
 }
 
@@ -174,6 +182,19 @@ mod tests {
         }
         assert!(default_filter("streamctld").starts_with("streamctld=info"));
         assert!(default_filter("streamctl").starts_with("warn"));
+    }
+
+    #[test]
+    fn service_name_default_and_override() {
+        use opentelemetry::Key;
+        let name = |r: &Resource| r.get(&Key::from_static_str("service.name")).map(|v| v.to_string());
+        assert_eq!(name(&resource_in("streamctld", &env(&[]))).as_deref(), Some("streamctld"));
+        // The env detector reads the real process env; the rule here is only
+        // that we do not set a name of our own when the variable is present.
+        std::env::set_var("OTEL_SERVICE_NAME", "custom");
+        let r = resource_in("streamctld", &|k| std::env::var(k).ok());
+        std::env::remove_var("OTEL_SERVICE_NAME");
+        assert_eq!(name(&r).as_deref(), Some("custom"));
     }
 
     #[test]
