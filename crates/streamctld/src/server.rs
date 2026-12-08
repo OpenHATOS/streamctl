@@ -15,6 +15,7 @@ use streamctl_telemetry::{metrics, propagation};
 use tracing::field::Empty;
 use tracing::{debug, info, info_span, warn, Instrument, Span};
 
+use crate::device::deck_step;
 use crate::state::{build_keys, diff, load_source, persist, KeyState, Shared};
 
 pub async fn run(shared: Arc<Shared>, path: PathBuf) -> Result<()> {
@@ -148,7 +149,7 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
             anyhow::ensure!(percent <= 100, "brightness must be 0-100");
             inner.brightness = percent;
             if let Some((dev, _)) = &inner.device {
-                dev.set_brightness(percent).await?;
+                deck_step("set_brightness", dev.set_brightness(percent)).await?;
             }
         }
         Request::SetKey { key, source } => {
@@ -158,23 +159,23 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
             entry.source = Some(source);
             entry.image = Some(img.clone());
             if let Some((dev, _)) = &inner.device {
-                dev.set_button_image(key, img).await?;
-                dev.flush().await?;
+                deck_step("set_button_image", dev.set_button_image(key, img)).await?;
+                deck_step("flush", dev.flush()).await?;
             }
         }
         Request::ClearKey { key } => {
             check_key(&inner, key)?;
             inner.keys.remove(&key);
             if let Some((dev, _)) = &inner.device {
-                dev.clear_button_image(key).await?;
-                dev.flush().await?;
+                deck_step("clear_button_image", dev.clear_button_image(key)).await?;
+                deck_step("flush", dev.flush()).await?;
             }
         }
         Request::ClearAll => {
             inner.keys.clear();
             if let Some((dev, _)) = &inner.device {
-                dev.clear_all_button_images().await?;
-                dev.flush().await?;
+                deck_step("clear_all", dev.clear_all_button_images()).await?;
+                deck_step("flush", dev.flush()).await?;
             }
         }
     }
@@ -205,14 +206,7 @@ async fn apply_config(inner: &mut crate::state::Inner, config: streamctl_core::C
     let new = inner.config();
 
     if let Some((dev, _)) = &inner.device {
-        async {
-            dev.set_brightness(inner.brightness).await?;
-            dev.clear_all_button_images().await?;
-            crate::device::draw_keys(dev, inner).await?;
-            dev.flush().await
-        }
-        .instrument(info_span!("device.redraw"))
-        .await?;
+        crate::device::redraw(dev, inner, "apply").await?;
     }
     let to_save = new.clone();
     let persist_span = info_span!("config.persist");

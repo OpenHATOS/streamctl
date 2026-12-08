@@ -11,6 +11,9 @@ use tracing::info;
 #[tokio::main]
 async fn main() -> Result<()> {
     let _telemetry = streamctl_telemetry::init("streamctld");
+    device::mark_started();
+    info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), "daemon started");
+    streamctl_telemetry::metrics().daemon_starts.add(1, &[]);
 
     let shared = Arc::new(state::Shared::new());
     match state::load_saved() {
@@ -30,13 +33,14 @@ async fn main() -> Result<()> {
     let manager = tokio::spawn(device::run(shared.clone()));
     let server = tokio::spawn(server::run(shared.clone(), socket.clone()));
 
-    tokio::select! {
-        _ = shutdown_signal() => {}
-        r = server => r??,
-        r = manager => r?,
-    }
+    let reason = tokio::select! {
+        _ = shutdown_signal() => "signal",
+        r = server => { r??; "server_exited" }
+        r = manager => { r?; "device_manager_exited" }
+    };
 
-    info!("shutting down");
+    info!(reason, uptime_s = device::uptime().as_secs(), "shutting down");
+    streamctl_telemetry::metrics().daemon_shutdowns.add(1, &[opentelemetry::KeyValue::new("reason", reason)]);
     let _ = std::fs::remove_file(&socket);
     Ok(())
 }
