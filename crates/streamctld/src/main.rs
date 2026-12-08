@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
             inner.plugin_cfg = built.plugin_cfg;
         }
         Ok(None) => {}
-        Err(e) => tracing::warn!("ignoring saved config: {e:#}"),
+        Err(e) => state::report_config_error("ignoring saved config", &e),
     }
     let socket = streamctl_core::socket_path()?;
 
@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
     let server = tokio::spawn(server::run(shared.clone(), socket.clone()));
 
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
+        _ = shutdown_signal() => {}
         r = server => r??,
         r = manager => r?,
     }
@@ -39,4 +39,21 @@ async fn main() -> Result<()> {
     info!("shutting down");
     let _ = std::fs::remove_file(&socket);
     Ok(())
+}
+
+/// Resolves on Ctrl-C or SIGTERM (what `systemctl stop` sends), so the daemon
+/// shuts down cleanly and flushes its telemetry.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
 }

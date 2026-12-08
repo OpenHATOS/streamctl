@@ -46,7 +46,7 @@ CLI's own telemetry.
 
 ## Traces
 
-The CLI sends its trace context in the request line (an optional `traceparent`
+Each key press is its own trace (it is not nested under the deck session, which can last for days). The CLI sends its trace context in the request line (an optional `traceparent`
 field), so a command and the daemon's work for it share one trace.
 
 - `streamctl.command` > `ipc.call` (CLI) → `ipc.request` (daemon)
@@ -70,7 +70,7 @@ field), so a command and the daemon's work for it share one trace.
 | `ws604.requests` | counter | operation, outcome |
 | `ws604.request.duration` | histogram (s) | operation, outcome |
 
-Metrics export every 30 seconds.
+Metrics export every 30 seconds as **deltas**: each point is the change since the previous export, so `sum(value)` over a time range gives the total for that range. The exception is `streamctl.deck.connected`, an up-down counter, which stays cumulative; read its latest value rather than summing it.
 
 ## Example OpenObserve queries
 

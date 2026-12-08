@@ -98,8 +98,16 @@ enum Action {
     SetPresets(Presets),
 }
 
+/// A clock error as the plugin interface's error, keeping "timed out" visible.
+fn plugin_err(e: crate::Error) -> PluginError {
+    match e {
+        crate::Error::Timeout => PluginError::timeout(e.to_string()),
+        other => PluginError::from(other.to_string()),
+    }
+}
+
 fn buttons(names: &[String]) -> Result<Vec<Button>, PluginError> {
-    names.iter().map(|n| n.parse::<Button>().map_err(|e| PluginError(e.to_string()))).collect()
+    names.iter().map(|n| n.parse::<Button>().map_err(|e| PluginError::from(e.to_string()))).collect()
 }
 
 fn delay(ms: Option<u64>) -> Duration {
@@ -107,7 +115,7 @@ fn delay(ms: Option<u64>) -> Duration {
 }
 
 fn args_of<T: serde::de::DeserializeOwned>(action: &str, args: &Args) -> Result<T, PluginError> {
-    serde_json::from_value(serde_json::Value::Object(args.clone())).map_err(|e| PluginError(format!("{action}: {e}")))
+    serde_json::from_value(serde_json::Value::Object(args.clone())).map_err(|e| PluginError::from(format!("{action}: {e}")))
 }
 
 fn parse(action: &str, args: &Args) -> Result<Action, PluginError> {
@@ -170,11 +178,11 @@ fn parse_alarm(a: AlarmArgs) -> Result<Alarm, PluginError> {
 
 impl Ws604Plugin {
     async fn press_all(&self, list: &[Button], gap: Duration) -> Result<(), PluginError> {
-        self.client.send_buttons(list, gap).await.map_err(|e| PluginError(e.to_string()))
+        self.client.send_buttons(list, gap).await.map_err(plugin_err)
     }
 
     async fn run(&self, action: Action) -> Result<(), PluginError> {
-        let err = |e: crate::Error| PluginError(e.to_string());
+        let err = plugin_err;
         match action {
             Action::Button(b) => self.client.send_button(b).await.map_err(err),
             Action::Buttons(list, gap) => self.press_all(&list, gap).await,
@@ -263,6 +271,12 @@ mod tests {
 
     fn stopwatch_args() -> Args {
         args(json!({"enter": ["mode_plus"], "toggle": "play_pause", "delay_ms": 1}))
+    }
+
+    #[test]
+    fn clock_timeout_stays_a_timeout() {
+        assert!(plugin_err(crate::Error::Timeout).is_timeout());
+        assert!(!plugin_err(crate::Error::Status(500)).is_timeout());
     }
 
     #[tokio::test]

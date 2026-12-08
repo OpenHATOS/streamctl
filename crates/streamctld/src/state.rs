@@ -95,6 +95,13 @@ pub fn load_source(source: &KeySource) -> Result<DynamicImage> {
 
 /// Validate `config` and load every image it needs. Blocking (reads files).
 /// Nothing is changed on failure, so a bad config can never half-apply.
+/// Report a config problem. The full error text (it can quote config lines and
+/// file paths) goes to stderr only; telemetry gets just the fixed message.
+pub fn report_config_error(msg: &str, e: &dyn std::fmt::Display) {
+    tracing::warn!(target: "streamctld::local", "{msg}: {e:#}");
+    tracing::warn!(target: "streamctld::export", "{msg}");
+}
+
 pub fn build_keys(config: &Config) -> Result<Built> {
     config.validate()?;
     let plugins = tracing::info_span!("plugins.build").in_scope(|| -> Result<_> {
@@ -234,6 +241,16 @@ pub fn load_saved() -> Result<Option<(u8, Built)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_error_reports_keep_paths_and_text_out_of_telemetry() {
+        let cap = streamctl_telemetry::testing::capture();
+        let e = anyhow::anyhow!("key 1: reading /home/kerry/pics/SECRETIMG.png: not found");
+        report_config_error("could not save config", &e);
+        let text = cap.all_text();
+        assert!(!text.contains("SECRETIMG") && !text.contains("/home/kerry"), "{text}");
+        assert!(cap.log_bodies().iter().any(|b| b.contains("could not save config")));
+    }
 
     #[test]
     fn plugin_config_survives_build_and_save() {

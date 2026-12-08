@@ -34,7 +34,7 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry-appender-tracing = "0.33"
 tracing-opentelemetry = "0.34"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi", "registry", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

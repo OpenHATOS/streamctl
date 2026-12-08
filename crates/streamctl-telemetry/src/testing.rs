@@ -16,7 +16,9 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMe
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::Layer;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -36,8 +38,8 @@ fn global() -> &'static Global {
         let tracer = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
         let logger = SdkLoggerProvider::builder().with_simple_exporter(logs.clone()).build();
         let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer("test")))
-            .with(OpenTelemetryTracingBridge::new(&logger));
+            .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer("test")).with_filter(filter_fn(|m| crate::target_exportable(m.target()))))
+            .with(OpenTelemetryTracingBridge::new(&logger).with_filter(filter_fn(|m| crate::target_exportable(m.target()))));
         let _ = tracing::subscriber::set_global_default(subscriber);
         Global { spans, logs, tracer, logger }
     })

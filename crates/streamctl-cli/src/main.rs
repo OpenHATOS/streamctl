@@ -168,13 +168,14 @@ fn command_name(c: &Command) -> &'static str {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _telemetry = streamctl_telemetry::init("streamctl");
+    let telemetry = streamctl_telemetry::init("streamctl");
     let cli = Cli::parse();
     // Only the subcommand name is recorded: never arguments, paths or hosts.
     let span = tracing::info_span!("streamctl.command", command = command_name(&cli.command), outcome = tracing::field::Empty);
     let result = run(cli).instrument(span.clone()).await;
     span.record("outcome", if result.is_ok() { "ok" } else { "error" });
-    if result.is_err() {
+    // Only when exporting: without telemetry the CLI's output stays as it was.
+    if result.is_err() && telemetry.is_active() {
         // The error text can name paths, so it stays on stderr only.
         span.in_scope(|| tracing::warn!("command failed"));
     }
