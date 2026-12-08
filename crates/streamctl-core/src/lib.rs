@@ -87,6 +87,24 @@ pub enum Request {
     Subscribe,
 }
 
+/// A [`Request`] as it travels on the socket: the request itself plus an
+/// optional W3C `traceparent`, so a client's trace continues in the daemon.
+/// The request fields are flattened, so a line without `traceparent` is
+/// exactly the old format and old clients and daemons keep working.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceparent: Option<String>,
+    #[serde(flatten)]
+    pub request: Request,
+}
+
+impl From<Request> for Envelope {
+    fn from(request: Request) -> Self {
+        Self { traceparent: None, request }
+    }
+}
+
 /// Description of the connected deck.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -138,6 +156,39 @@ mod tests {
         let req = Request::Apply { config };
         let json = serde_json::to_string(&req).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+    }
+
+    const TP: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    #[test]
+    fn envelope_without_traceparent_is_plain_request_json() {
+        let json = serde_json::to_string(&Envelope::from(Request::Status)).unwrap();
+        assert_eq!(json, r#"{"type":"status"}"#);
+    }
+
+    #[test]
+    fn envelope_parses_old_client_line() {
+        let e: Envelope = serde_json::from_str(r#"{"type":"set_brightness","percent":7}"#).unwrap();
+        assert_eq!(e, Envelope { traceparent: None, request: Request::SetBrightness { percent: 7 } });
+    }
+
+    #[test]
+    fn envelope_carries_traceparent() {
+        let line = format!(r#"{{"traceparent":"{TP}","type":"status"}}"#);
+        let e: Envelope = serde_json::from_str(&line).unwrap();
+        assert_eq!(e.traceparent.as_deref(), Some(TP));
+        assert!(serde_json::to_string(&e).unwrap().contains(TP));
+    }
+
+    #[test]
+    fn envelope_roundtrips_apply() {
+        let config = Config::from_toml(
+            "[plugins.ws604]\nhost = \"x\"\n[keys.4]\npress = { plugin = \"ws604\", action = \"sync_time\" }",
+        )
+        .unwrap();
+        let e = Envelope { traceparent: Some(TP.into()), request: Request::Apply { config } };
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<Envelope>(&json).unwrap(), e);
     }
 
     #[test]
