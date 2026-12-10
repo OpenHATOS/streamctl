@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="streamctl logo: a three by two grid of Stream Deck keys">
+  <title>streamctl</title>
+  <rect width="160" height="160" rx="28" fill="#064E3B"/>
+  <rect x="24" y="44" width="32" height="32" rx="7" fill="#059669"/>
+  <rect x="64" y="44" width="32" height="32" rx="7" fill="#0D9488"/>
+  <rect x="104" y="44" width="32" height="32" rx="7" fill="#059669"/>
+  <rect x="24" y="84" width="32" height="32" rx="7" fill="#0D9488"/>
+  <rect x="64" y="84" width="32" height="32" rx="7" fill="#ECFDF5"/>
+  <rect x="104" y="84" width="32" height="32" rx="7" fill="#0D9488"/>
+</svg>

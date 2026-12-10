@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" role="img" aria-label="streamctl: run your Stream Deck from a TOML file">
+  <title>streamctl</title>
+  <rect width="1200" height="300" rx="16" fill="#ECFDF5"/>
+  <rect x="1" y="1" width="1198" height="298" rx="15" fill="none" stroke="#059669" stroke-width="2"/>
+  <text x="80" y="150" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="72" font-weight="800" fill="#064E3B">streamctl</text>
+  <text x="80" y="208" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="28" fill="#064E3B">Run your Stream Deck from a TOML file.</text>
+  <rect x="820" y="53" width="90" height="90" rx="16" fill="#059669"/>
+  <rect x="924" y="53" width="90" height="90" rx="16" fill="#0D9488"/>
+  <rect x="1028" y="53" width="90" height="90" rx="16" fill="#059669"/>
+  <rect x="820" y="157" width="90" height="90" rx="16" fill="#0D9488"/>
+  <rect x="924" y="157" width="90" height="90" rx="16" fill="#064E3B"/>
+  <rect x="1028" y="157" width="90" height="90" rx="16" fill="#0D9488"/>
+</svg>

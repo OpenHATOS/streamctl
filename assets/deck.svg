@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" role="img" aria-label="Diagram of a Stream Deck Mini: six keys numbered 0 to 5 in two rows of three, each labelled with something a key can do">
+  <title>Stream Deck Mini key layout</title>
+  <rect width="720" height="360" rx="20" fill="#ECFDF5"/>
+  <rect x="40" y="30" width="200" height="140" rx="18" fill="#064E3B"/>
+  <rect x="58" y="30" width="164" height="10" rx="5" fill="#059669"/>
+  <text x="60" y="100" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ECFDF5">0</text>
+  <text x="60" y="138" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" fill="#ECFDF5">press runs a command</text>
+  <rect x="260" y="30" width="200" height="140" rx="18" fill="#064E3B"/>
+  <rect x="278" y="30" width="164" height="10" rx="5" fill="#0D9488"/>
+  <text x="280" y="100" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ECFDF5">1</text>
+  <text x="280" y="138" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" fill="#ECFDF5">tap and hold differ</text>
+  <rect x="480" y="30" width="200" height="140" rx="18" fill="#064E3B"/>
+  <rect x="498" y="30" width="164" height="10" rx="5" fill="#059669"/>
+  <text x="500" y="100" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ECFDF5">2</text>
+  <text x="500" y="138" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" fill="#ECFDF5">solid color</text>
+  <rect x="40" y="190" width="200" height="140" rx="18" fill="#064E3B"/>
+  <rect x="58" y="190" width="164" height="10" rx="5" fill="#0D9488"/>
+  <text x="60" y="260" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ECFDF5">3</text>
+  <text x="60" y="298" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" fill="#ECFDF5">image from a file</text>
+  <rect x="260" y="190" width="200" height="140" rx="18" fill="#064E3B"/>
+  <rect x="278" y="190" width="164" height="10" rx="5" fill="#059669"/>
+  <text x="280" y="260" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ECFDF5">4</text>
+  <text x="280" y="298" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" fill="#ECFDF5">plugin action</text>
+  <rect x="480" y="190" width="200" height="140" rx="18" fill="#064E3B"/>
+  <rect x="498" y="190" width="164" height="10" rx="5" fill="#0D9488"/>
+  <text x="500" y="260" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="44" font-weight="800" fill="#ECFDF5">5</text>
+  <text x="500" y="298" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" fill="#ECFDF5">left blank</text>
+</svg>
