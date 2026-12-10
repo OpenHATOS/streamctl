@@ -29,7 +29,7 @@ fn run_logged(body: impl FnOnce() -> iced::Result) -> iced::Result {
 
 fn main() -> iced::Result {
     let _telemetry = streamctl_telemetry::init("streamctl-gui");
-    run_logged(|| iced::run("streamctl", App::update, App::view))
+    run_logged(|| iced::application(App::default, App::update, App::view).title("streamctl").run())
 }
 
 #[cfg(test)]
