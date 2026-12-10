@@ -1,1 +1,4 @@
 target/
+
+# Personal config (contains your clock host etc.). Copy streamctl.example.toml to start.
+streamctl.toml
