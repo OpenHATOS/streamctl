@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 mod config;
 pub use config::{
-    parse_color, Config, ConfigError, KeyAction, KeyConfig, PluginCall, DEFAULT_BRIGHTNESS, DEFAULT_LONG_PRESS_MS,
+    parse_color, Config, ConfigError, KeyAction, KeyConfig, PluginCall, DEFAULT_BRIGHTNESS,
+    DEFAULT_LONG_PRESS_MS,
 };
 
 mod plugin;
@@ -44,7 +45,9 @@ pub fn socket_path() -> Result<PathBuf> {
 pub fn state_dir() -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_STATE_HOME") {
         Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("HOME").ok_or(Error::NoStateDir)?).join(".local/state"),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").ok_or(Error::NoStateDir)?).join(".local/state")
+        }
     };
     Ok(base.join("streamctl"))
 }
@@ -75,12 +78,21 @@ pub enum KeySource {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Status,
-    SetBrightness { percent: u8 },
-    SetKey { key: u8, source: KeySource },
-    ClearKey { key: u8 },
+    SetBrightness {
+        percent: u8,
+    },
+    SetKey {
+        key: u8,
+        source: KeySource,
+    },
+    ClearKey {
+        key: u8,
+    },
     ClearAll,
     /// Replace the whole deck setup with this config (paths already absolute).
-    Apply { config: Config },
+    Apply {
+        config: Config,
+    },
     /// Return the config the daemon is currently running.
     GetConfig,
     /// Turn this connection into an event stream.
@@ -93,7 +105,11 @@ pub enum Request {
 /// exactly the old format and old clients and daemons keep working.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
-    #[serde(default, deserialize_with = "lenient_traceparent", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient_traceparent",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub traceparent: Option<String>,
     #[serde(flatten)]
     pub request: Request,
@@ -101,7 +117,9 @@ pub struct Envelope {
 
 /// A trace header is a courtesy: anything that is not a string is dropped
 /// rather than failing the request it came with.
-fn lenient_traceparent<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+fn lenient_traceparent<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(s) => Some(s),
         _ => None,
@@ -110,7 +128,10 @@ fn lenient_traceparent<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::R
 
 impl From<Request> for Envelope {
     fn from(request: Request) -> Self {
-        Self { traceparent: None, request }
+        Self {
+            traceparent: None,
+            request,
+        }
     }
 }
 
@@ -138,12 +159,21 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    Status { version: String, device: Option<DeviceInfo> },
+    Status {
+        version: String,
+        device: Option<DeviceInfo>,
+    },
     Ok,
     /// Result of [`Request::Apply`]: human-readable list of what changed.
-    Applied { changes: Vec<String> },
-    Config { config: Config },
-    Error { message: String },
+    Applied {
+        changes: Vec<String>,
+    },
+    Config {
+        config: Config,
+    },
+    Error {
+        message: String,
+    },
     Event(Event),
 }
 
@@ -153,9 +183,15 @@ mod tests {
 
     #[test]
     fn request_roundtrip() {
-        let req = Request::SetKey { key: 2, source: KeySource::Color { r: 1, g: 2, b: 3 } };
+        let req = Request::SetKey {
+            key: 2,
+            source: KeySource::Color { r: 1, g: 2, b: 3 },
+        };
         let json = serde_json::to_string(&req).unwrap();
-        assert_eq!(json, r#"{"type":"set_key","key":2,"source":{"kind":"color","r":1,"g":2,"b":3}}"#);
+        assert_eq!(
+            json,
+            r#"{"type":"set_key","key":2,"source":{"kind":"color","r":1,"g":2,"b":3}}"#
+        );
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
     }
 
@@ -178,7 +214,13 @@ mod tests {
     #[test]
     fn envelope_parses_old_client_line() {
         let e: Envelope = serde_json::from_str(r#"{"type":"set_brightness","percent":7}"#).unwrap();
-        assert_eq!(e, Envelope { traceparent: None, request: Request::SetBrightness { percent: 7 } });
+        assert_eq!(
+            e,
+            Envelope {
+                traceparent: None,
+                request: Request::SetBrightness { percent: 7 }
+            }
+        );
     }
 
     #[test]
@@ -193,7 +235,8 @@ mod tests {
     fn envelope_ignores_a_non_string_traceparent() {
         for bad in ["123", "{\"a\":1}", "[1]", "true", "null"] {
             let line = format!(r#"{{"traceparent":{bad},"type":"status"}}"#);
-            let e: Envelope = serde_json::from_str(&line).unwrap_or_else(|err| panic!("{bad}: {err}"));
+            let e: Envelope =
+                serde_json::from_str(&line).unwrap_or_else(|err| panic!("{bad}: {err}"));
             assert_eq!(e.traceparent, None, "{bad}");
             assert_eq!(e.request, Request::Status);
         }
@@ -205,7 +248,10 @@ mod tests {
             "[plugins.ws604]\nhost = \"x\"\n[keys.4]\npress = { plugin = \"ws604\", action = \"sync_time\" }",
         )
         .unwrap();
-        let e = Envelope { traceparent: Some(TP.into()), request: Request::Apply { config } };
+        let e = Envelope {
+            traceparent: Some(TP.into()),
+            request: Request::Apply { config },
+        };
         let json = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<Envelope>(&json).unwrap(), e);
     }

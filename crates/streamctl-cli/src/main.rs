@@ -55,7 +55,10 @@ enum Command {
 }
 
 /// Open a connection, send one request, return the reader for the replies.
-async fn connect(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
+async fn connect(
+    socket: &Option<PathBuf>,
+    req: &Request,
+) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
     // For `watch`: the span covers connecting and sending. It names the request type only.
     let span = tracing::info_span!("ipc.call", request.r#type = request_type(req));
     connect_inner(socket, req).instrument(span).await
@@ -64,7 +67,10 @@ async fn connect(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::L
 /// The request as one JSON line, carrying the current trace so the daemon's
 /// spans join this command's trace. Without telemetry it is the plain request.
 fn encode_request(req: &Request) -> Result<Vec<u8>> {
-    let env = Envelope { traceparent: streamctl_telemetry::propagation::current_traceparent(), request: req.clone() };
+    let env = Envelope {
+        traceparent: streamctl_telemetry::propagation::current_traceparent(),
+        request: req.clone(),
+    };
     let mut line = serde_json::to_vec(&env)?;
     line.push(b'\n');
     Ok(line)
@@ -83,14 +89,20 @@ fn request_type(req: &Request) -> &'static str {
     }
 }
 
-async fn connect_inner(socket: &Option<PathBuf>, req: &Request) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
+async fn connect_inner(
+    socket: &Option<PathBuf>,
+    req: &Request,
+) -> Result<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>> {
     let path = match socket {
         Some(p) => p.clone(),
         None => streamctl_core::socket_path()?,
     };
-    let stream = UnixStream::connect(&path)
-        .await
-        .with_context(|| format!("cannot reach streamctld at {} (is it running?)", path.display()))?;
+    let stream = UnixStream::connect(&path).await.with_context(|| {
+        format!(
+            "cannot reach streamctld at {} (is it running?)",
+            path.display()
+        )
+    })?;
     let (r, mut w) = stream.into_split();
     let line = encode_request(req)?;
     w.write_all(&line).await?;
@@ -108,7 +120,10 @@ async fn call(socket: &Option<PathBuf>, req: &Request) -> Result<Response> {
     let span = tracing::info_span!("ipc.call", request.r#type = request_type(req));
     async {
         let mut lines = connect_inner(socket, req).await?;
-        let line = lines.next_line().await?.context("daemon closed the connection")?;
+        let line = lines
+            .next_line()
+            .await?
+            .context("daemon closed the connection")?;
         Ok(serde_json::from_str(&line)?)
     }
     .instrument(span)
@@ -116,9 +131,13 @@ async fn call(socket: &Option<PathBuf>, req: &Request) -> Result<Response> {
 }
 
 fn load_config(file: &Path) -> Result<Config> {
-    let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let mut config = Config::from_toml(&text).with_context(|| file.display().to_string())?;
-    let dir = std::fs::canonicalize(file)?.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = std::fs::canonicalize(file)?
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     config.resolve_paths(&dir);
     Ok(config)
 }
@@ -138,7 +157,10 @@ fn print(resp: Response) -> Result<()> {
         Response::Status { version, device } => {
             println!("streamctld {version}");
             match device {
-                Some(d) => println!("deck: {} ({}), {} keys ({}x{})", d.model, d.serial, d.key_count, d.columns, d.rows),
+                Some(d) => println!(
+                    "deck: {} ({}), {} keys ({}x{})",
+                    d.model, d.serial, d.key_count, d.columns, d.rows
+                ),
                 None => println!("deck: not connected"),
             }
         }
@@ -148,7 +170,10 @@ fn print(resp: Response) -> Result<()> {
 }
 
 fn mtimes(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
-    paths.iter().map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect()
+    paths
+        .iter()
+        .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        .collect()
 }
 
 async fn apply_once(socket: &Option<PathBuf>, file: &Path) -> Result<Vec<PathBuf>> {
@@ -177,7 +202,11 @@ async fn main() -> Result<()> {
     let telemetry = streamctl_telemetry::init("streamctl");
     let cli = Cli::parse();
     // Only the subcommand name is recorded: never arguments, paths or hosts.
-    let span = tracing::info_span!("streamctl.command", command = command_name(&cli.command), outcome = tracing::field::Empty);
+    let span = tracing::info_span!(
+        "streamctl.command",
+        command = command_name(&cli.command),
+        outcome = tracing::field::Empty
+    );
     let result = run(cli).instrument(span.clone()).await;
     span.record("outcome", if result.is_ok() { "ok" } else { "error" });
     // Only when exporting: without telemetry the CLI's output stays as it was.
@@ -225,10 +254,13 @@ async fn run(cli: Cli) -> Result<()> {
         Command::SetKey { key, color, image } => {
             let source = match (color, image) {
                 (Some(c), _) => {
-                    let (r, g, b) = streamctl_core::parse_color(&c).context("colour must look like #ff8800")?;
+                    let (r, g, b) =
+                        streamctl_core::parse_color(&c).context("colour must look like #ff8800")?;
                     KeySource::Color { r, g, b }
                 }
-                (None, Some(p)) => KeySource::Image { path: std::fs::canonicalize(&p).with_context(|| p.display().to_string())? },
+                (None, Some(p)) => KeySource::Image {
+                    path: std::fs::canonicalize(&p).with_context(|| p.display().to_string())?,
+                },
                 (None, None) => unreachable!("clap requires one"),
             };
             Request::SetKey { key, source }
@@ -264,7 +296,10 @@ mod tests {
         let tp = v["traceparent"].as_str().expect("traceparent present");
         drop(span);
         let spans = cap.spans_named("streamctl.command");
-        assert!(tp.contains(&spans[0].span_context.trace_id().to_string()), "{tp}");
+        assert!(
+            tp.contains(&spans[0].span_context.trace_id().to_string()),
+            "{tp}"
+        );
     }
 
     #[test]
@@ -277,7 +312,8 @@ mod tests {
     #[tokio::test]
     async fn ipc_call_span_lasts_until_the_reply() {
         let cap = capture();
-        let path = std::env::temp_dir().join(format!("streamctl-cli-ipc-{}.sock", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("streamctl-cli-ipc-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         tokio::spawn(async move {
@@ -292,8 +328,14 @@ mod tests {
         assert!(matches!(resp, Response::Ok));
         let spans = cap.spans_named("ipc.call");
         assert_eq!(spans.len(), 1);
-        let took = spans[0].end_time.duration_since(spans[0].start_time).unwrap();
-        assert!(took >= Duration::from_millis(140), "ipc.call ended before the reply: {took:?}");
+        let took = spans[0]
+            .end_time
+            .duration_since(spans[0].start_time)
+            .unwrap();
+        assert!(
+            took >= Duration::from_millis(140),
+            "ipc.call ended before the reply: {took:?}"
+        );
     }
 
     #[tokio::test]
@@ -303,7 +345,10 @@ mod tests {
         assert!(connect(&sock, &Request::Status).await.is_err());
         let spans = cap.spans_named("ipc.call");
         assert_eq!(spans.len(), 1);
-        assert_eq!(Capture::span_attr(&spans[0], "request.type").as_deref(), Some("status"));
+        assert_eq!(
+            Capture::span_attr(&spans[0], "request.type").as_deref(),
+            Some("status")
+        );
         assert!(!cap.all_text().contains("nonexistent-dir-xyz"));
     }
 }

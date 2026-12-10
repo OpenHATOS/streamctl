@@ -31,7 +31,8 @@ struct Settings {
 
 /// Build the plugin from its `[plugins.ws604]` table.
 pub fn factory(cfg: &serde_json::Value) -> Result<Arc<dyn Plugin>, PluginError> {
-    let s: Settings = serde_json::from_value(cfg.clone()).map_err(|e| format!("[plugins.ws604]: {e}"))?;
+    let s: Settings =
+        serde_json::from_value(cfg.clone()).map_err(|e| format!("[plugins.ws604]: {e}"))?;
     let client = Ws604Client::new(&s.host).map_err(|e| e.to_string())?;
     Ok(Arc::new(Ws604Plugin::from_client(client)))
 }
@@ -45,7 +46,10 @@ pub struct Ws604Plugin {
 
 impl Ws604Plugin {
     pub fn from_client(client: Ws604Client) -> Self {
-        Self { client, in_stopwatch: Mutex::new(false) }
+        Self {
+            client,
+            in_stopwatch: Mutex::new(false),
+        }
     }
 }
 
@@ -91,7 +95,11 @@ struct PresetArgs {
 enum Action {
     Button(Button),
     Buttons(Vec<Button>, Duration),
-    Stopwatch { enter: Vec<Button>, toggle: Button, delay: Duration },
+    Stopwatch {
+        enter: Vec<Button>,
+        toggle: Button,
+        delay: Duration,
+    },
     ClockMode(Vec<Button>, Duration),
     SyncTime,
     SetAlarm(Alarm),
@@ -107,7 +115,13 @@ fn plugin_err(e: crate::Error) -> PluginError {
 }
 
 fn buttons(names: &[String]) -> Result<Vec<Button>, PluginError> {
-    names.iter().map(|n| n.parse::<Button>().map_err(|e| PluginError::from(e.to_string()))).collect()
+    names
+        .iter()
+        .map(|n| {
+            n.parse::<Button>()
+                .map_err(|e| PluginError::from(e.to_string()))
+        })
+        .collect()
 }
 
 fn delay(ms: Option<u64>) -> Duration {
@@ -115,7 +129,8 @@ fn delay(ms: Option<u64>) -> Duration {
 }
 
 fn args_of<T: serde::de::DeserializeOwned>(action: &str, args: &Args) -> Result<T, PluginError> {
-    serde_json::from_value(serde_json::Value::Object(args.clone())).map_err(|e| PluginError::from(format!("{action}: {e}")))
+    serde_json::from_value(serde_json::Value::Object(args.clone()))
+        .map_err(|e| PluginError::from(format!("{action}: {e}")))
 }
 
 fn parse(action: &str, args: &Args) -> Result<Action, PluginError> {
@@ -127,7 +142,11 @@ fn parse(action: &str, args: &Args) -> Result<Action, PluginError> {
         }
         "stopwatch" => {
             let a: StopwatchArgs = args_of(action, args)?;
-            Action::Stopwatch { enter: buttons(&a.enter)?, toggle: buttons(&[a.toggle])?[0], delay: delay(a.delay_ms) }
+            Action::Stopwatch {
+                enter: buttons(&a.enter)?,
+                toggle: buttons(&[a.toggle])?[0],
+                delay: delay(a.delay_ms),
+            }
         }
         "clock_mode" => {
             let a: SequenceArgs = args_of(action, args)?;
@@ -145,7 +164,11 @@ fn parse(action: &str, args: &Args) -> Result<Action, PluginError> {
         }
         "set_presets" => {
             let a: PresetArgs = args_of(action, args)?;
-            let p = Presets { m2: a.m2, m3: a.m3, m4: a.m4 };
+            let p = Presets {
+                m2: a.m2,
+                m3: a.m3,
+                m4: a.m4,
+            };
             crate::default_setup(&p).map_err(|e| e.to_string())?;
             Action::SetPresets(p)
         }
@@ -168,7 +191,10 @@ fn parse_alarm(a: AlarmArgs) -> Result<Alarm, PluginError> {
     const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     let mut days = [false; 7];
     for d in &a.days {
-        let i = DAYS.iter().position(|n| n == d).ok_or_else(|| format!("unknown day {d:?}, use mon..sun"))?;
+        let i = DAYS
+            .iter()
+            .position(|n| n == d)
+            .ok_or_else(|| format!("unknown day {d:?}, use mon..sun"))?;
         days[i] = true;
     }
     let alarm = Alarm { mode, time, days };
@@ -178,7 +204,10 @@ fn parse_alarm(a: AlarmArgs) -> Result<Alarm, PluginError> {
 
 impl Ws604Plugin {
     async fn press_all(&self, list: &[Button], gap: Duration) -> Result<(), PluginError> {
-        self.client.send_buttons(list, gap).await.map_err(plugin_err)
+        self.client
+            .send_buttons(list, gap)
+            .await
+            .map_err(plugin_err)
     }
 
     async fn run(&self, action: Action) -> Result<(), PluginError> {
@@ -186,7 +215,11 @@ impl Ws604Plugin {
         match action {
             Action::Button(b) => self.client.send_button(b).await.map_err(err),
             Action::Buttons(list, gap) => self.press_all(&list, gap).await,
-            Action::Stopwatch { enter, toggle, delay } => {
+            Action::Stopwatch {
+                enter,
+                toggle,
+                delay,
+            } => {
                 let mut in_sw = self.in_stopwatch.lock().await;
                 if *in_sw {
                     self.client.send_button(toggle).await.map_err(err)
@@ -204,7 +237,11 @@ impl Ws604Plugin {
                 *in_sw = false;
                 r
             }
-            Action::SyncTime => self.client.set_time(chrono::Local::now().naive_local()).await.map_err(err),
+            Action::SyncTime => self
+                .client
+                .set_time(chrono::Local::now().naive_local())
+                .await
+                .map_err(err),
             Action::SetAlarm(a) => self.client.set_alarm(&a).await.map_err(err),
             Action::SetPresets(p) => self.client.set_presets(&p).await.map_err(err),
         }
@@ -216,7 +253,11 @@ impl Plugin for Ws604Plugin {
         parse(action, args).map(|_| ())
     }
 
-    fn invoke<'a>(&'a self, action: &'a str, args: &'a Args) -> BoxFuture<'a, Result<(), PluginError>> {
+    fn invoke<'a>(
+        &'a self,
+        action: &'a str,
+        args: &'a Args,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move { self.run(parse(action, args)?).await })
     }
 }
@@ -245,7 +286,9 @@ mod tests {
                 let sink = sink.clone();
                 tokio::spawn(async move {
                     let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
-                    if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) = ws.next().await {
+                    if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) =
+                        ws.next().await
+                    {
                         sink.lock().unwrap().push(t.to_string());
                     }
                 });
@@ -266,7 +309,12 @@ mod tests {
     }
 
     fn plugin(port: u16) -> Ws604Plugin {
-        Ws604Plugin::from_client(Ws604Client::new("127.0.0.1").unwrap().with_ports(1, port).with_linger(Duration::ZERO))
+        Ws604Plugin::from_client(
+            Ws604Client::new("127.0.0.1")
+                .unwrap()
+                .with_ports(1, port)
+                .with_linger(Duration::ZERO),
+        )
     }
 
     fn stopwatch_args() -> Args {
@@ -288,7 +336,10 @@ mod tests {
         assert_eq!(frames_seen(&frames, 1).await, ["#49725"]);
         p.invoke("stopwatch", &stopwatch_args()).await.unwrap();
         p.invoke("stopwatch", &stopwatch_args()).await.unwrap();
-        assert_eq!(frames_seen(&frames, 3).await, ["#49725", "#39015", "#39015"]);
+        assert_eq!(
+            frames_seen(&frames, 3).await,
+            ["#49725", "#39015", "#39015"]
+        );
     }
 
     #[tokio::test]
@@ -297,7 +348,12 @@ mod tests {
         let (port, frames) = ws_mock().await;
         let p = plugin(port);
         p.invoke("stopwatch", &stopwatch_args()).await.unwrap();
-        p.invoke("clock_mode", &args(json!({"buttons": ["mode_minus"], "delay_ms": 1}))).await.unwrap();
+        p.invoke(
+            "clock_mode",
+            &args(json!({"buttons": ["mode_minus"], "delay_ms": 1})),
+        )
+        .await
+        .unwrap();
         p.invoke("stopwatch", &stopwatch_args()).await.unwrap();
         assert_eq!(frames_seen(&frames, 3).await, ["#49725", "#765", "#49725"]);
     }
@@ -328,21 +384,50 @@ mod tests {
     #[test]
     fn validate_rejects_bad_actions() {
         let p = plugin(1);
-        assert!(p.validate("button", &args(json!({"name": "nope"}))).is_err());
+        assert!(p
+            .validate("button", &args(json!({"name": "nope"})))
+            .is_err());
         assert!(p.validate("bogus", &args(json!({}))).is_err());
-        assert!(p.validate("button", &args(json!({"name": "m1", "extra": 1}))).is_err());
+        assert!(p
+            .validate("button", &args(json!({"name": "m1", "extra": 1})))
+            .is_err());
         assert!(p.validate("sync_time", &args(json!({"x": 1}))).is_err());
-        assert!(p.validate("set_alarm", &args(json!({"mode": "daily", "time": "25:00"}))).is_err());
-        assert!(p.validate("set_presets", &args(json!({"m2": [100, 0], "m3": [0, 0], "m4": [0, 0]}))).is_err());
+        assert!(p
+            .validate(
+                "set_alarm",
+                &args(json!({"mode": "daily", "time": "25:00"}))
+            )
+            .is_err());
+        assert!(p
+            .validate(
+                "set_presets",
+                &args(json!({"m2": [100, 0], "m3": [0, 0], "m4": [0, 0]}))
+            )
+            .is_err());
     }
 
     #[test]
     fn validate_accepts_good_actions() {
         let p = plugin(1);
-        assert!(p.validate("stopwatch", &args(json!({"enter": [], "toggle": "play_pause"}))).is_ok());
+        assert!(p
+            .validate(
+                "stopwatch",
+                &args(json!({"enter": [], "toggle": "play_pause"}))
+            )
+            .is_ok());
         assert!(p.validate("sync_time", &args(json!({}))).is_ok());
-        assert!(p.validate("set_alarm", &args(json!({"mode": "daily", "time": "07:30", "days": ["mon", "fri"]}))).is_ok());
-        assert!(p.validate("set_presets", &args(json!({"m2": [10, 0], "m3": [3, 0], "m4": [1, 0]}))).is_ok());
+        assert!(p
+            .validate(
+                "set_alarm",
+                &args(json!({"mode": "daily", "time": "07:30", "days": ["mon", "fri"]}))
+            )
+            .is_ok());
+        assert!(p
+            .validate(
+                "set_presets",
+                &args(json!({"m2": [10, 0], "m3": [3, 0], "m4": [1, 0]}))
+            )
+            .is_ok());
     }
 
     #[test]

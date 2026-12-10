@@ -19,24 +19,36 @@ pub fn build(config: &Config) -> Result<Registry> {
             .iter()
             .find(|(n, _)| n == name)
             .ok_or_else(|| anyhow!("unknown plugin {name:?}, this build has: {}", known()))?;
-        let plugin = factory(cfg).map_err(|e| anyhow!("{e}")).with_context(|| format!("plugin {name}"))?;
+        let plugin = factory(cfg)
+            .map_err(|e| anyhow!("{e}"))
+            .with_context(|| format!("plugin {name}"))?;
         reg.insert(name.clone(), plugin);
     }
     Ok(reg)
 }
 
 fn known() -> String {
-    FACTORIES.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+    FACTORIES
+        .iter()
+        .map(|(n, _)| *n)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Every plugin action on a key names a configured plugin and passes its own validation.
 pub fn check_keys(config: &Config, reg: &Registry) -> Result<()> {
     for (key, kc) in &config.keys {
         for (what, action) in [("press", &kc.press), ("long_press", &kc.long_press)] {
-            let Some(KeyAction::Plugin(call)) = action else { continue };
-            let plugin = reg
-                .get(&call.plugin)
-                .ok_or_else(|| anyhow!("key {key} {what}: plugin {:?} has no [plugins.{}] section", call.plugin, call.plugin))?;
+            let Some(KeyAction::Plugin(call)) = action else {
+                continue;
+            };
+            let plugin = reg.get(&call.plugin).ok_or_else(|| {
+                anyhow!(
+                    "key {key} {what}: plugin {:?} has no [plugins.{}] section",
+                    call.plugin,
+                    call.plugin
+                )
+            })?;
             plugin
                 .validate(&call.action, &call.args)
                 .map_err(|e| anyhow!("key {key} {what}: {} {}: {e}", call.plugin, call.action))?;

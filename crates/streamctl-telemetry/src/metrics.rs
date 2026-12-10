@@ -29,25 +29,88 @@ pub struct Metrics {
 impl Metrics {
     pub(crate) fn new(meter: &Meter) -> Self {
         Self {
-            key_presses: meter.u64_counter("streamctl.key.presses").with_description("Deck key presses that ran something").build(),
-            action_duration: meter.f64_histogram("streamctl.action.duration").with_unit("s").with_description("Time to run a key's plugin action").build(),
-            action_errors: meter.u64_counter("streamctl.action.errors").with_description("Plugin actions that failed or timed out").build(),
-            deck_connected: meter.i64_up_down_counter("streamctl.deck.connected").with_description("1 while a deck is connected").build(),
-            deck_reconnects: meter.u64_counter("streamctl.deck.reconnects").with_description("Deck connections after the first").build(),
-            deck_disconnects: meter.u64_counter("streamctl.deck.disconnects").with_description("Deck sessions that ended").build(),
-            deck_open_failures: meter.u64_counter("streamctl.deck.open.failures").with_description("Decks found but not openable").build(),
-            deck_scans: meter.u64_counter("streamctl.deck.scans").with_description("Device scans, by result (found, none, error)").build(),
-            deck_session_duration: meter.f64_histogram("streamctl.deck.session.duration").with_unit("s").with_description("How long a deck connection lasted").build(),
-            deck_step_duration: meter.f64_histogram("streamctl.deck.step.duration").with_unit("s").with_description("Time for one write to the deck").build(),
-            deck_step_errors: meter.u64_counter("streamctl.deck.step.errors").with_description("Writes to the deck that failed").build(),
-            deck_redraw_duration: meter.f64_histogram("streamctl.deck.redraw.duration").with_unit("s").with_description("Time to redraw the whole deck").build(),
-            daemon_starts: meter.u64_counter("streamctl.daemon.starts").with_description("Daemon process starts").build(),
-            daemon_shutdowns: meter.u64_counter("streamctl.daemon.shutdowns").with_description("Daemon process shutdowns, by reason").build(),
-            config_applies: meter.u64_counter("streamctl.config.applies").with_description("Config apply requests").build(),
-            ipc_requests: meter.u64_counter("streamctl.ipc.requests").with_description("Requests handled on the control socket").build(),
-            ipc_duration: meter.f64_histogram("streamctl.ipc.duration").with_unit("s").with_description("Time to handle a control socket request").build(),
-            ws604_requests: meter.u64_counter("ws604.requests").with_description("Requests to the WS-604 clock").build(),
-            ws604_duration: meter.f64_histogram("ws604.request.duration").with_unit("s").with_description("Time for a WS-604 clock request").build(),
+            key_presses: meter
+                .u64_counter("streamctl.key.presses")
+                .with_description("Deck key presses that ran something")
+                .build(),
+            action_duration: meter
+                .f64_histogram("streamctl.action.duration")
+                .with_unit("s")
+                .with_description("Time to run a key's plugin action")
+                .build(),
+            action_errors: meter
+                .u64_counter("streamctl.action.errors")
+                .with_description("Plugin actions that failed or timed out")
+                .build(),
+            deck_connected: meter
+                .i64_up_down_counter("streamctl.deck.connected")
+                .with_description("1 while a deck is connected")
+                .build(),
+            deck_reconnects: meter
+                .u64_counter("streamctl.deck.reconnects")
+                .with_description("Deck connections after the first")
+                .build(),
+            deck_disconnects: meter
+                .u64_counter("streamctl.deck.disconnects")
+                .with_description("Deck sessions that ended")
+                .build(),
+            deck_open_failures: meter
+                .u64_counter("streamctl.deck.open.failures")
+                .with_description("Decks found but not openable")
+                .build(),
+            deck_scans: meter
+                .u64_counter("streamctl.deck.scans")
+                .with_description("Device scans, by result (found, none, error)")
+                .build(),
+            deck_session_duration: meter
+                .f64_histogram("streamctl.deck.session.duration")
+                .with_unit("s")
+                .with_description("How long a deck connection lasted")
+                .build(),
+            deck_step_duration: meter
+                .f64_histogram("streamctl.deck.step.duration")
+                .with_unit("s")
+                .with_description("Time for one write to the deck")
+                .build(),
+            deck_step_errors: meter
+                .u64_counter("streamctl.deck.step.errors")
+                .with_description("Writes to the deck that failed")
+                .build(),
+            deck_redraw_duration: meter
+                .f64_histogram("streamctl.deck.redraw.duration")
+                .with_unit("s")
+                .with_description("Time to redraw the whole deck")
+                .build(),
+            daemon_starts: meter
+                .u64_counter("streamctl.daemon.starts")
+                .with_description("Daemon process starts")
+                .build(),
+            daemon_shutdowns: meter
+                .u64_counter("streamctl.daemon.shutdowns")
+                .with_description("Daemon process shutdowns, by reason")
+                .build(),
+            config_applies: meter
+                .u64_counter("streamctl.config.applies")
+                .with_description("Config apply requests")
+                .build(),
+            ipc_requests: meter
+                .u64_counter("streamctl.ipc.requests")
+                .with_description("Requests handled on the control socket")
+                .build(),
+            ipc_duration: meter
+                .f64_histogram("streamctl.ipc.duration")
+                .with_unit("s")
+                .with_description("Time to handle a control socket request")
+                .build(),
+            ws604_requests: meter
+                .u64_counter("ws604.requests")
+                .with_description("Requests to the WS-604 clock")
+                .build(),
+            ws604_duration: meter
+                .f64_histogram("ws604.request.duration")
+                .with_unit("s")
+                .with_description("Time for a WS-604 clock request")
+                .build(),
         }
     }
 }

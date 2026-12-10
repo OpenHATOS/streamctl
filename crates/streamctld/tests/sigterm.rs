@@ -23,7 +23,11 @@ fn sigterm_shuts_the_daemon_down_cleanly() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(sock.exists(), "daemon never created its socket");
-    assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+    assert!(Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
     let stopped = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {

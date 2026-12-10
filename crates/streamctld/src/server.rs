@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use std::time::Instant;
 use streamctl_core::{Envelope, Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use std::time::Instant;
 
 use opentelemetry::KeyValue;
 use streamctl_telemetry::{metrics, propagation};
@@ -22,11 +22,15 @@ pub async fn run(shared: Arc<Shared>, path: PathBuf) -> Result<()> {
     if path.exists() {
         // A live daemon would accept the connection; otherwise the file is stale.
         if UnixStream::connect(&path).await.is_ok() {
-            anyhow::bail!("another streamctld is already listening on {}", path.display());
+            anyhow::bail!(
+                "another streamctld is already listening on {}",
+                path.display()
+            );
         }
         std::fs::remove_file(&path)?;
     }
-    let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    let listener =
+        UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     info!(target: "streamctld::local", socket = %path.display(), "listening");
     info!(target: "streamctld::export", "listening");
@@ -93,16 +97,22 @@ fn request_type(req: &Request) -> &'static str {
 }
 
 fn record_ipc(kind: &'static str, outcome: &'static str, started: Instant) {
-    let attrs = [KeyValue::new("type", kind), KeyValue::new("outcome", outcome)];
+    let attrs = [
+        KeyValue::new("type", kind),
+        KeyValue::new("outcome", outcome),
+    ];
     let m = metrics();
     m.ipc_requests.add(1, &attrs);
-    m.ipc_duration.record(started.elapsed().as_secs_f64(), &attrs);
+    m.ipc_duration
+        .record(started.elapsed().as_secs_f64(), &attrs);
 }
 
 /// A line that is not a valid request.
 fn bad_request(e: &serde_json::Error) -> Response {
     record_ipc("invalid", "error", Instant::now());
-    Response::Error { message: format!("bad request: {e}") }
+    Response::Error {
+        message: format!("bad request: {e}"),
+    }
 }
 
 /// Handle one request inside an `ipc.request` span (a child of the client's
@@ -113,7 +123,11 @@ async fn serve_request(shared: &Shared, env: Envelope) -> Response {
     propagation::adopt(&span, env.traceparent.as_deref());
     let started = Instant::now();
     let resp = dispatch(shared, env.request).instrument(span.clone()).await;
-    let outcome = if matches!(resp, Response::Error { .. }) { "error" } else { "ok" };
+    let outcome = if matches!(resp, Response::Error { .. }) {
+        "error"
+    } else {
+        "ok"
+    };
     span.record("outcome", outcome);
     record_ipc(kind, outcome, started);
     resp
@@ -122,7 +136,9 @@ async fn serve_request(shared: &Shared, env: Envelope) -> Response {
 async fn dispatch(shared: &Shared, req: Request) -> Response {
     match apply(shared, req).await {
         Ok(resp) => resp,
-        Err(e) => Response::Error { message: format!("{e:#}") },
+        Err(e) => Response::Error {
+            message: format!("{e:#}"),
+        },
     }
 }
 
@@ -135,13 +151,25 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
                 device: inner.device.as_ref().map(|(_, i)| i.clone()),
             })
         }
-        Request::GetConfig => return Ok(Response::Config { config: inner.config() }),
+        Request::GetConfig => {
+            return Ok(Response::Config {
+                config: inner.config(),
+            })
+        }
         Request::Apply { config } => {
-            let span = info_span!("config.apply", key_count = config.keys.len(), outcome = Empty);
-            let res = apply_config(&mut inner, config).instrument(span.clone()).await;
+            let span = info_span!(
+                "config.apply",
+                key_count = config.keys.len(),
+                outcome = Empty
+            );
+            let res = apply_config(&mut inner, config)
+                .instrument(span.clone())
+                .await;
             let outcome = if res.is_ok() { "ok" } else { "error" };
             span.record("outcome", outcome);
-            metrics().config_applies.add(1, &[KeyValue::new("outcome", outcome)]);
+            metrics()
+                .config_applies
+                .add(1, &[KeyValue::new("outcome", outcome)]);
             return res;
         }
         Request::Subscribe => unreachable!("handled by the connection loop"),
@@ -154,7 +182,9 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
         }
         Request::SetKey { key, source } => {
             check_key(&inner, key)?;
-            let (img, source) = tokio::task::spawn_blocking(move || load_source(&source).map(|i| (i, source))).await??;
+            let (img, source) =
+                tokio::task::spawn_blocking(move || load_source(&source).map(|i| (i, source)))
+                    .await??;
             let entry = inner.keys.entry(key).or_insert_with(KeyState::default);
             entry.source = Some(source);
             entry.image = Some(img.clone());
@@ -183,7 +213,10 @@ async fn apply(shared: &Shared, req: Request) -> Result<Response> {
 }
 
 /// Replace the whole deck setup. Caller holds the state lock.
-async fn apply_config(inner: &mut crate::state::Inner, config: streamctl_core::Config) -> Result<Response> {
+async fn apply_config(
+    inner: &mut crate::state::Inner,
+    config: streamctl_core::Config,
+) -> Result<Response> {
     if let Some((_, info)) = &inner.device {
         if let Some((&k, _)) = config.keys.iter().find(|(&k, _)| k >= info.key_count) {
             anyhow::bail!("key {k} out of range (deck has {})", info.key_count);
@@ -217,13 +250,21 @@ async fn apply_config(inner: &mut crate::state::Inner, config: streamctl_core::C
     }
     let changes = diff(&old, &new);
     // The change text names commands, so only its size goes to telemetry.
-    info!(changes = changes.len(), keys = new.keys.len(), "config applied");
+    info!(
+        changes = changes.len(),
+        keys = new.keys.len(),
+        "config applied"
+    );
     Ok(Response::Applied { changes })
 }
 
 fn check_key(inner: &crate::state::Inner, key: u8) -> Result<()> {
     if let Some((_, info)) = &inner.device {
-        anyhow::ensure!(key < info.key_count, "key {key} out of range (deck has {})", info.key_count);
+        anyhow::ensure!(
+            key < info.key_count,
+            "key {key} out of range (deck has {})",
+            info.key_count
+        );
     }
     Ok(())
 }
@@ -296,20 +337,34 @@ press = { plugin = "ws604", action = "sync_time" }
     async fn ipc_request_span_parents_to_traceparent() {
         let cap = capture();
         let shared = Shared::new();
-        let resp = serve_request(&shared, env(&format!(r#"{{"traceparent":"{TP}","type":"status"}}"#))).await;
+        let resp = serve_request(
+            &shared,
+            env(&format!(r#"{{"traceparent":"{TP}","type":"status"}}"#)),
+        )
+        .await;
         assert!(matches!(resp, Response::Status { .. }));
         let spans = cap.spans_named("ipc.request");
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].span_context.trace_id().to_string(), TRACE);
-        assert_eq!(Capture::span_attr(&spans[0], "request.type").as_deref(), Some("status"));
-        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("ok"));
+        assert_eq!(
+            Capture::span_attr(&spans[0], "request.type").as_deref(),
+            Some("status")
+        );
+        assert_eq!(
+            Capture::span_attr(&spans[0], "outcome").as_deref(),
+            Some("ok")
+        );
     }
 
     #[tokio::test]
     async fn malformed_traceparent_still_gets_a_reply() {
         let cap = capture();
         let shared = Shared::new();
-        let resp = serve_request(&shared, env(r#"{"traceparent":"nonsense","type":"status"}"#)).await;
+        let resp = serve_request(
+            &shared,
+            env(r#"{"traceparent":"nonsense","type":"status"}"#),
+        )
+        .await;
         assert!(matches!(resp, Response::Status { .. }));
         assert_eq!(cap.spans_named("ipc.request").len(), 1);
     }
@@ -320,8 +375,17 @@ press = { plugin = "ws604", action = "sync_time" }
         let shared = Shared::new();
         let resp = serve_request(&shared, env(r#"{"type":"status"}"#)).await;
         assert!(matches!(resp, Response::Status { .. }));
-        assert_eq!(cap.counter("streamctl.ipc.requests", &[("type", "status"), ("outcome", "ok")]), 1);
-        assert_eq!(cap.histogram_count("streamctl.ipc.duration", &[("type", "status")]), 1);
+        assert_eq!(
+            cap.counter(
+                "streamctl.ipc.requests",
+                &[("type", "status"), ("outcome", "ok")]
+            ),
+            1
+        );
+        assert_eq!(
+            cap.histogram_count("streamctl.ipc.duration", &[("type", "status")]),
+            1
+        );
     }
 
     #[tokio::test]
@@ -329,7 +393,13 @@ press = { plugin = "ws604", action = "sync_time" }
         let cap = capture();
         let err = serde_json::from_str::<Envelope>("{").unwrap_err();
         assert!(matches!(bad_request(&err), Response::Error { .. }));
-        assert_eq!(cap.counter("streamctl.ipc.requests", &[("type", "invalid"), ("outcome", "error")]), 1);
+        assert_eq!(
+            cap.counter(
+                "streamctl.ipc.requests",
+                &[("type", "invalid"), ("outcome", "error")]
+            ),
+            1
+        );
     }
 
     #[tokio::test]
@@ -338,11 +408,22 @@ press = { plugin = "ws604", action = "sync_time" }
         let _state = temp_state();
         let shared = Shared::new();
         // Plugin key without its [plugins.*] section is rejected.
-        let bad = Config::from_toml("[keys.4]\npress = { plugin = \"ws604\", action = \"sync_time\" }").unwrap();
+        let bad =
+            Config::from_toml("[keys.4]\npress = { plugin = \"ws604\", action = \"sync_time\" }")
+                .unwrap();
         let resp = serve_request(&shared, Envelope::from(Request::Apply { config: bad })).await;
         assert!(matches!(resp, Response::Error { .. }));
-        assert_eq!(cap.counter("streamctl.ipc.requests", &[("type", "apply"), ("outcome", "error")]), 1);
-        assert_eq!(cap.counter("streamctl.config.applies", &[("outcome", "error")]), 1);
+        assert_eq!(
+            cap.counter(
+                "streamctl.ipc.requests",
+                &[("type", "apply"), ("outcome", "error")]
+            ),
+            1
+        );
+        assert_eq!(
+            cap.counter("streamctl.config.applies", &[("outcome", "error")]),
+            1
+        );
     }
 
     #[tokio::test]
@@ -350,18 +431,31 @@ press = { plugin = "ws604", action = "sync_time" }
         let cap = capture();
         let _state = temp_state();
         let shared = Shared::new();
-        let good = Config::from_toml(&format!("{GOOD}\n[keys.1]\npress = [\"sh\", \"-c\", \"TOPSECRET\"]")).unwrap();
+        let good = Config::from_toml(&format!(
+            "{GOOD}\n[keys.1]\npress = [\"sh\", \"-c\", \"TOPSECRET\"]"
+        ))
+        .unwrap();
         let resp = serve_request(&shared, Envelope::from(Request::Apply { config: good })).await;
         assert!(matches!(resp, Response::Applied { .. }), "{resp:?}");
-        assert_eq!(cap.counter("streamctl.config.applies", &[("outcome", "ok")]), 1);
+        assert_eq!(
+            cap.counter("streamctl.config.applies", &[("outcome", "ok")]),
+            1
+        );
         let apply = cap.spans_named("config.apply");
         assert_eq!(apply.len(), 1);
         for child in ["plugins.build", "keys.build", "config.persist"] {
             let c = cap.spans_named(child);
             assert_eq!(c.len(), 1, "{child}");
-            assert_eq!(c[0].parent_span_id, apply[0].span_context.span_id(), "{child} should be under config.apply");
+            assert_eq!(
+                c[0].parent_span_id,
+                apply[0].span_context.span_id(),
+                "{child} should be under config.apply"
+            );
         }
-        assert!(cap.log_bodies().iter().any(|b| b.contains("config applied")));
+        assert!(cap
+            .log_bodies()
+            .iter()
+            .any(|b| b.contains("config applied")));
         assert!(!cap.all_text().contains("TOPSECRET"));
     }
 }

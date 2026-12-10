@@ -96,9 +96,9 @@ where
     let raw = BTreeMap::<String, KeyConfig>::deserialize(d)?;
     raw.into_iter()
         .map(|(k, v)| {
-            k.parse::<u8>()
-                .map(|k| (k, v))
-                .map_err(|_| serde::de::Error::custom(format!("key index {k:?} is not a number 0-255")))
+            k.parse::<u8>().map(|k| (k, v)).map_err(|_| {
+                serde::de::Error::custom(format!("key index {k:?} is not a number 0-255"))
+            })
         })
         .collect()
 }
@@ -143,7 +143,10 @@ impl Config {
             }
         }
         for (&key, k) in &self.keys {
-            let err = |msg: &str| ConfigError::Key { key, msg: msg.into() };
+            let err = |msg: &str| ConfigError::Key {
+                key,
+                msg: msg.into(),
+            };
             if k.color.is_some() && k.image.is_some() {
                 return Err(err("set either `color` or `image`, not both"));
             }
@@ -155,10 +158,14 @@ impl Config {
             for (name, cmd) in [("press", &k.press), ("long_press", &k.long_press)] {
                 match cmd {
                     Some(KeyAction::Command(p)) if p.is_empty() || p[0].is_empty() => {
-                        return Err(err(&format!("`{name}` needs a program name as its first element")));
+                        return Err(err(&format!(
+                            "`{name}` needs a program name as its first element"
+                        )));
                     }
                     Some(KeyAction::Plugin(c)) if c.plugin.is_empty() || c.action.is_empty() => {
-                        return Err(err(&format!("`{name}` needs a non-empty `plugin` and `action`")));
+                        return Err(err(&format!(
+                            "`{name}` needs a non-empty `plugin` and `action`"
+                        )));
                     }
                     _ => {}
                 }
@@ -215,7 +222,10 @@ image = "icons/a.png"
     fn parses_sample() {
         let c = Config::from_toml(SAMPLE).unwrap();
         assert_eq!(c.brightness, Some(70));
-        assert_eq!(c.keys[&0].source(), Some(KeySource::Color { r: 255, g: 0, b: 0 }));
+        assert_eq!(
+            c.keys[&0].source(),
+            Some(KeySource::Color { r: 255, g: 0, b: 0 })
+        );
         assert_eq!(c.keys[&5].image.as_deref(), Some(Path::new("icons/a.png")));
     }
 
@@ -278,7 +288,10 @@ long_press = { plugin = "ws604", action = "sync_time" }
     #[test]
     fn argv_press_still_parses() {
         let c = Config::from_toml(SAMPLE).unwrap();
-        assert_eq!(c.keys[&0].press, Some(KeyAction::Command(vec!["notify-send".into(), "hi".into()])));
+        assert_eq!(
+            c.keys[&0].press,
+            Some(KeyAction::Command(vec!["notify-send".into(), "hi".into()]))
+        );
     }
 
     #[test]
@@ -289,12 +302,19 @@ long_press = { plugin = "ws604", action = "sync_time" }
 
     #[test]
     fn rejects_unknown_field_in_call() {
-        assert!(Config::from_toml("[keys.0]\npress = { plugin = \"a\", action = \"b\", typo = 1 }").is_err());
+        assert!(Config::from_toml(
+            "[keys.0]\npress = { plugin = \"a\", action = \"b\", typo = 1 }"
+        )
+        .is_err());
     }
 
     #[test]
     fn example_config_parses() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../streamctl.example.toml")).unwrap();
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../streamctl.example.toml"
+        ))
+        .unwrap();
         Config::from_toml(&text).unwrap();
         // The commented plugin example must also stay valid when enabled.
         let enabled: String = text
@@ -313,6 +333,9 @@ long_press = { plugin = "ws604", action = "sync_time" }
     fn resolves_relative_paths() {
         let mut c = Config::from_toml(SAMPLE).unwrap();
         c.resolve_paths(Path::new("/etc/deck"));
-        assert_eq!(c.keys[&5].image.as_deref(), Some(Path::new("/etc/deck/icons/a.png")));
+        assert_eq!(
+            c.keys[&5].image.as_deref(),
+            Some(Path::new("/etc/deck/icons/a.png"))
+        );
     }
 }

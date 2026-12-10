@@ -12,7 +12,11 @@ use tracing::info;
 async fn main() -> Result<()> {
     let _telemetry = streamctl_telemetry::init("streamctld");
     device::mark_started();
-    info!(version = env!("CARGO_PKG_VERSION"), pid = std::process::id(), "daemon started");
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        "daemon started"
+    );
     streamctl_telemetry::metrics().daemon_starts.add(1, &[]);
 
     let shared = Arc::new(state::Shared::new());
@@ -39,8 +43,14 @@ async fn main() -> Result<()> {
         r = manager => { r?; "device_manager_exited" }
     };
 
-    info!(reason, uptime_s = device::uptime().as_secs(), "shutting down");
-    streamctl_telemetry::metrics().daemon_shutdowns.add(1, &[opentelemetry::KeyValue::new("reason", reason)]);
+    info!(
+        reason,
+        uptime_s = device::uptime().as_secs(),
+        "shutting down"
+    );
+    streamctl_telemetry::metrics()
+        .daemon_shutdowns
+        .add(1, &[opentelemetry::KeyValue::new("reason", reason)]);
     let _ = std::fs::remove_file(&socket);
     Ok(())
 }

@@ -16,5 +16,9 @@ fn unreachable_endpoint_does_not_hang() {
     }
     streamctl_telemetry::metrics().key_presses.add(1, &[]);
     drop(guard);
-    assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "took {:?}",
+        started.elapsed()
+    );
 }

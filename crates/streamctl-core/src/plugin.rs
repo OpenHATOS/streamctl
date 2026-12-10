@@ -43,7 +43,11 @@ pub trait Plugin: Send + Sync {
     fn validate(&self, action: &str, args: &Args) -> Result<(), PluginError>;
 
     /// Run an action.
-    fn invoke<'a>(&'a self, action: &'a str, args: &'a Args) -> BoxFuture<'a, Result<(), PluginError>>;
+    fn invoke<'a>(
+        &'a self,
+        action: &'a str,
+        args: &'a Args,
+    ) -> BoxFuture<'a, Result<(), PluginError>>;
 }
 
 /// Builds a plugin from its `[plugins.<name>]` table.

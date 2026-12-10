@@ -11,8 +11,8 @@ mod plugin;
 
 pub use button::Button;
 pub use client::Ws604Client;
-pub use plugin::{factory, Ws604Plugin, NAME};
 pub use forms::{alarm_setup, clock_setup, default_setup, Alarm, AlarmMode, Presets};
+pub use plugin::{factory, Ws604Plugin, NAME};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -7,7 +7,9 @@ fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -17,7 +19,10 @@ fn enc(s: &str) -> String {
 /// Join pairs into a form body. The stock UI's submit button adds an empty
 /// `submit` field, so we do too.
 fn form(pairs: &[(&str, String)]) -> String {
-    let mut parts: Vec<String> = pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect();
+    let mut parts: Vec<String> = pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .collect();
     parts.push("submit=".into());
     parts.join("&")
 }
@@ -57,14 +62,18 @@ pub struct Alarm {
 pub fn alarm_setup(a: &Alarm) -> Result<String, Error> {
     let (h, m) = a.time;
     if h > 23 || m > 59 {
-        return Err(Error::Invalid(format!("alarm time {h:02}:{m:02} is out of range")));
+        return Err(Error::Invalid(format!(
+            "alarm time {h:02}:{m:02} is out of range"
+        )));
     }
     let mut pairs = vec![
         ("mode", (a.mode as u8).to_string()),
         ("utime", format!("{h:02}:{m:02}")),
         ("umin", m.to_string()),
     ];
-    const NAMES: [&str; 7] = ["week1", "week2", "week3", "week4", "week5", "week6", "week7"];
+    const NAMES: [&str; 7] = [
+        "week1", "week2", "week3", "week4", "week5", "week6", "week7",
+    ];
     for (name, on) in NAMES.iter().zip(a.days) {
         if on {
             pairs.push((name, "1".into()));
@@ -114,12 +123,18 @@ mod tests {
     use chrono::NaiveDate;
 
     fn at(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, mi, s).unwrap()
+        NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_opt(h, mi, s)
+            .unwrap()
     }
 
     #[test]
     fn clock_setup_monday() {
-        assert_eq!(clock_setup(at(2026, 12, 7, 9, 5, 3)), "y=26&m=12&d=7&w=1&h=9&min=5&s=3&submit=");
+        assert_eq!(
+            clock_setup(at(2026, 12, 7, 9, 5, 3)),
+            "y=26&m=12&d=7&w=1&h=9&min=5&s=3&submit="
+        );
     }
 
     #[test]
@@ -129,7 +144,11 @@ mod tests {
 
     #[test]
     fn alarm_encodes_checkbox_pairs() {
-        let a = Alarm { mode: AlarmMode::Daily, time: (7, 30), days: [true, false, true, false, false, false, false] };
+        let a = Alarm {
+            mode: AlarmMode::Daily,
+            time: (7, 30),
+            days: [true, false, true, false, false, false, false],
+        };
         assert_eq!(
             alarm_setup(&a).unwrap(),
             "mode=1&utime=07%3A30&umin=30&week1=1&week1=0&week2=0&week3=1&week3=0&week4=0&week5=0&week6=0&week7=0&submit="
@@ -138,7 +157,11 @@ mod tests {
 
     #[test]
     fn alarm_rejects_out_of_range() {
-        let mut a = Alarm { mode: AlarmMode::Disabled, time: (7, 60), days: [false; 7] };
+        let mut a = Alarm {
+            mode: AlarmMode::Disabled,
+            time: (7, 60),
+            days: [false; 7],
+        };
         assert!(alarm_setup(&a).is_err());
         a.time = (24, 0);
         assert!(alarm_setup(&a).is_err());
@@ -146,8 +169,15 @@ mod tests {
 
     #[test]
     fn presets_validate_and_encode() {
-        let ok = Presets { m2: (10, 5), m3: (3, 30), m4: (1, 15) };
-        assert_eq!(default_setup(&ok).unwrap(), "m22=10&m21=5&m32=3&m31=30&m42=1&m41=15&submit=");
+        let ok = Presets {
+            m2: (10, 5),
+            m3: (3, 30),
+            m4: (1, 15),
+        };
+        assert_eq!(
+            default_setup(&ok).unwrap(),
+            "m22=10&m21=5&m32=3&m31=30&m42=1&m41=15&submit="
+        );
         assert!(default_setup(&Presets { m2: (100, 0), ..ok }).is_err());
         assert!(default_setup(&Presets { m3: (0, 60), ..ok }).is_err());
         assert!(default_setup(&Presets { m4: (0, 60), ..ok }).is_err());

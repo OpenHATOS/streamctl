@@ -29,7 +29,9 @@ pub fn enabled_in(get: &dyn Fn(&str) -> Option<String>) -> bool {
     if get("OTEL_SDK_DISABLED").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")) {
         return false;
     }
-    ENDPOINT_VARS.iter().any(|k| get(k).is_some_and(|v| !v.trim().is_empty()))
+    ENDPOINT_VARS
+        .iter()
+        .any(|k| get(k).is_some_and(|v| !v.trim().is_empty()))
 }
 
 pub fn enabled() -> bool {
@@ -56,7 +58,9 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let Some(p) = self.providers.take() else { return };
+        let Some(p) = self.providers.take() else {
+            return;
+        };
         // Shut the three down side by side so one slow export cannot eat the
         // others' share of the time limit.
         let (tx, rx) = mpsc::channel();
@@ -96,7 +100,9 @@ impl Drop for Guard {
 }
 
 fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_string()).unwrap_or_else(|_| "unknown".into())
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "unknown".into())
 }
 
 fn resource(service: &'static str) -> Resource {
@@ -110,8 +116,11 @@ fn resource_in(service: &'static str, get: &dyn Fn(&str) -> Option<String>) -> R
     if !get("OTEL_SERVICE_NAME").is_some_and(|v| !v.trim().is_empty()) {
         b = b.with_service_name(service);
     }
-    b.with_attributes([KeyValue::new("service.version", env!("CARGO_PKG_VERSION")), KeyValue::new("host.name", hostname())])
-        .build()
+    b.with_attributes([
+        KeyValue::new("service.version", env!("CARGO_PKG_VERSION")),
+        KeyValue::new("host.name", hostname()),
+    ])
+    .build()
 }
 
 /// Targets ending `::local` stay on stderr; `::export` ones go only to telemetry.
@@ -120,11 +129,22 @@ fn resource_in(service: &'static str, get: &dyn Fn(&str) -> Option<String>) -> R
 /// may carry paths or device details, and exporting it could feed back into the
 /// exporter. A `::local` target is for text that must stay on stderr.
 pub fn target_exportable(target: &str) -> bool {
-    const OURS: [&str; 5] = ["streamctld", "streamctl", "streamctl_gui", "streamctl_telemetry", "ws604"];
+    const OURS: [&str; 5] = [
+        "streamctld",
+        "streamctl",
+        "streamctl_gui",
+        "streamctl_telemetry",
+        "ws604",
+    ];
     if target.ends_with("::local") {
         return false;
     }
-    OURS.iter().any(|p| target == *p || target.strip_prefix(p).is_some_and(|rest| rest.starts_with("::")))
+    OURS.iter().any(|p| {
+        target == *p
+            || target
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.starts_with("::"))
+    })
 }
 
 fn exportable(meta: &tracing::Metadata<'_>) -> bool {
@@ -135,17 +155,24 @@ fn exportable(meta: &tracing::Metadata<'_>) -> bool {
 /// reports (a collector that is down) stay off stderr so they cannot garble the
 /// CLI's output; set `RUST_LOG=opentelemetry_sdk=warn` to see them.
 fn default_filter(service: &str) -> String {
-    let base = if service == "streamctld" { "streamctld=info" } else { "warn" };
+    let base = if service == "streamctld" {
+        "streamctld=info"
+    } else {
+        "warn"
+    };
     format!("{base},opentelemetry=off,opentelemetry_sdk=off,opentelemetry_otlp=off,opentelemetry_http=off")
 }
 
 /// Set up logging to stderr (as before) and, when [`enabled`], OTLP export of
 /// spans, logs and metrics. Call once, first thing in `main`, and keep the guard.
 pub fn init(service: &'static str) -> Guard {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter(service)));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(default_filter(service)));
     // `::export` events are fixed-text twins of a `::local` event: stderr gets
     // the detailed one, so it should not also print the twin.
-    let fmt = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter.and(filter_fn(|m| !m.target().ends_with("::export"))));
+    let fmt = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_filter(filter.and(filter_fn(|m| !m.target().ends_with("::export"))));
 
     if !enabled() {
         let _ = tracing_subscriber::registry().with(fmt).try_init();
@@ -156,23 +183,44 @@ pub fn init(service: &'static str) -> Guard {
     let mut errors = Vec::new();
 
     let tracer = match SpanExporter::builder().with_http().build() {
-        Ok(e) => Some(SdkTracerProvider::builder().with_batch_exporter(e).with_resource(res.clone()).build()),
+        Ok(e) => Some(
+            SdkTracerProvider::builder()
+                .with_batch_exporter(e)
+                .with_resource(res.clone())
+                .build(),
+        ),
         Err(e) => {
             errors.push(format!("traces: {e}"));
             None
         }
     };
     let logger = match LogExporter::builder().with_http().build() {
-        Ok(e) => Some(SdkLoggerProvider::builder().with_batch_exporter(e).with_resource(res.clone()).build()),
+        Ok(e) => Some(
+            SdkLoggerProvider::builder()
+                .with_batch_exporter(e)
+                .with_resource(res.clone())
+                .build(),
+        ),
         Err(e) => {
             errors.push(format!("logs: {e}"));
             None
         }
     };
-    let meter = match MetricExporter::builder().with_http().with_temporality(Temporality::Delta).build() {
+    let meter = match MetricExporter::builder()
+        .with_http()
+        .with_temporality(Temporality::Delta)
+        .build()
+    {
         Ok(e) => {
-            let reader = PeriodicReader::builder(e).with_interval(METRIC_INTERVAL).build();
-            Some(SdkMeterProvider::builder().with_reader(reader).with_resource(res).build())
+            let reader = PeriodicReader::builder(e)
+                .with_interval(METRIC_INTERVAL)
+                .build();
+            Some(
+                SdkMeterProvider::builder()
+                    .with_reader(reader)
+                    .with_resource(res)
+                    .build(),
+            )
         }
         Err(e) => {
             errors.push(format!("metrics: {e}"));
@@ -186,14 +234,30 @@ pub fn init(service: &'static str) -> Guard {
         crate::metrics::install(m);
     }
 
-    let trace_layer = tracer.as_ref().map(|t| tracing_opentelemetry::layer().with_tracer(t.tracer(service)).with_filter(filter_fn(exportable)));
-    let log_layer = logger.as_ref().map(|l| OpenTelemetryTracingBridge::new(l).with_filter(filter_fn(exportable)));
-    let _ = tracing_subscriber::registry().with(fmt).with(trace_layer).with(log_layer).try_init();
+    let trace_layer = tracer.as_ref().map(|t| {
+        tracing_opentelemetry::layer()
+            .with_tracer(t.tracer(service))
+            .with_filter(filter_fn(exportable))
+    });
+    let log_layer = logger
+        .as_ref()
+        .map(|l| OpenTelemetryTracingBridge::new(l).with_filter(filter_fn(exportable)));
+    let _ = tracing_subscriber::registry()
+        .with(fmt)
+        .with(trace_layer)
+        .with(log_layer)
+        .try_init();
 
     for e in errors {
         tracing::warn!("telemetry: could not start exporter ({e}); continuing without it");
     }
-    Guard { providers: Some(Providers { tracer, logger, meter }) }
+    Guard {
+        providers: Some(Providers {
+            tracer,
+            logger,
+            meter,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -202,7 +266,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k| m.get(k).cloned()
     }
 
@@ -210,18 +277,30 @@ mod tests {
     fn default_filter_silences_exporter_internals() {
         for svc in ["streamctld", "streamctl", "streamctl-gui"] {
             let f = default_filter(svc);
-            assert!(f.contains("opentelemetry_sdk=off") && f.contains("opentelemetry_otlp=off"), "{f}");
+            assert!(
+                f.contains("opentelemetry_sdk=off") && f.contains("opentelemetry_otlp=off"),
+                "{f}"
+            );
         }
         assert!(default_filter("streamctld").starts_with("streamctld=info,"));
-        assert!(!default_filter("streamctld").contains("ws604"), "stderr filter should match the old daemon default");
+        assert!(
+            !default_filter("streamctld").contains("ws604"),
+            "stderr filter should match the old daemon default"
+        );
         assert!(default_filter("streamctl").starts_with("warn"));
     }
 
     #[test]
     fn service_name_default_and_override() {
         use opentelemetry::Key;
-        let name = |r: &Resource| r.get(&Key::from_static_str("service.name")).map(|v| v.to_string());
-        assert_eq!(name(&resource_in("streamctld", &env(&[]))).as_deref(), Some("streamctld"));
+        let name = |r: &Resource| {
+            r.get(&Key::from_static_str("service.name"))
+                .map(|v| v.to_string())
+        };
+        assert_eq!(
+            name(&resource_in("streamctld", &env(&[]))).as_deref(),
+            Some("streamctld")
+        );
         // The env detector reads the real process env; the rule here is only
         // that we do not set a name of our own when the variable is present.
         std::env::set_var("OTEL_SERVICE_NAME", "custom");
@@ -232,10 +311,27 @@ mod tests {
 
     #[test]
     fn only_our_crates_are_exported() {
-        for t in ["streamctld", "streamctld::device", "streamctl", "streamctl_gui", "streamctl_telemetry", "ws604::client"] {
+        for t in [
+            "streamctld",
+            "streamctld::device",
+            "streamctl",
+            "streamctl_gui",
+            "streamctl_telemetry",
+            "ws604::client",
+        ] {
             assert!(target_exportable(t), "{t}");
         }
-        for t in ["iced_winit", "wgpu_core::device", "fontdb", "tungstenite::protocol", "hidapi", "opentelemetry_sdk", "streamctld::local", "ws604::local", "streamctldx"] {
+        for t in [
+            "iced_winit",
+            "wgpu_core::device",
+            "fontdb",
+            "tungstenite::protocol",
+            "hidapi",
+            "opentelemetry_sdk",
+            "streamctld::local",
+            "ws604::local",
+            "streamctldx",
+        ] {
             assert!(!target_exportable(t), "{t}");
         }
     }
@@ -244,8 +340,17 @@ mod tests {
     fn enabled_rules() {
         assert!(!enabled_in(&env(&[])));
         assert!(!enabled_in(&env(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "")])));
-        assert!(enabled_in(&env(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")])));
-        assert!(enabled_in(&env(&[("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://x")])));
-        assert!(!enabled_in(&env(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://x"), ("OTEL_SDK_DISABLED", "true")])));
+        assert!(enabled_in(&env(&[(
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "http://127.0.0.1:4318"
+        )])));
+        assert!(enabled_in(&env(&[(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "http://x"
+        )])));
+        assert!(!enabled_in(&env(&[
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://x"),
+            ("OTEL_SDK_DISABLED", "true")
+        ])));
     }
 }

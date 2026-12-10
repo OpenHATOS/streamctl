@@ -19,7 +19,11 @@ use sha2::{Digest, Sha256};
 /// A short stable stand-in for a device serial: the first 8 hex characters
 /// of its SHA-256. Telemetry must not carry the raw serial.
 pub fn hash_serial(serial: &str) -> String {
-    Sha256::digest(serial.as_bytes()).iter().take(4).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(serial.as_bytes())
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[cfg(test)]

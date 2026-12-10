@@ -29,7 +29,11 @@ fn run_logged(body: impl FnOnce() -> iced::Result) -> iced::Result {
 
 fn main() -> iced::Result {
     let _telemetry = streamctl_telemetry::init("streamctl-gui");
-    run_logged(|| iced::application(App::default, App::update, App::view).title("streamctl").run())
+    run_logged(|| {
+        iced::application(App::default, App::update, App::view)
+            .title("streamctl")
+            .run()
+    })
 }
 
 #[cfg(test)]
@@ -43,7 +47,10 @@ mod tests {
         run_logged(|| Ok(())).unwrap();
         let spans = cap.spans_named("gui.run");
         assert_eq!(spans.len(), 1);
-        assert_eq!(Capture::span_attr(&spans[0], "outcome").as_deref(), Some("ok"));
+        assert_eq!(
+            Capture::span_attr(&spans[0], "outcome").as_deref(),
+            Some("ok")
+        );
         let logs = cap.log_bodies();
         assert!(logs.iter().any(|b| b.contains("gui started")));
         assert!(logs.iter().any(|b| b.contains("gui exited")));

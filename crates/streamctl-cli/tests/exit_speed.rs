@@ -25,7 +25,10 @@ fn dead_collector_does_not_slow_or_garble_the_cli() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("ok (0 keys configured)"), "{stdout}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.trim().is_empty(), "exporter noise on stderr: {stderr}");
+    assert!(
+        stderr.trim().is_empty(),
+        "exporter noise on stderr: {stderr}"
+    );
 }
 
 #[test]

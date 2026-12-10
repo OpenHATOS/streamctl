@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 use elgato_streamdeck::AsyncStreamDeck;
 use image::{DynamicImage, RgbImage};
-use streamctl_core::{Config, DeviceInfo, Event, KeyAction, KeyConfig, KeySource, DEFAULT_BRIGHTNESS};
+use streamctl_core::{
+    Config, DeviceInfo, Event, KeyAction, KeyConfig, KeySource, DEFAULT_BRIGHTNESS,
+};
 
 use crate::plugins::{self, Registry};
 use tokio::sync::{broadcast, Mutex};
@@ -46,14 +48,20 @@ impl Inner {
                     ..Default::default()
                 };
                 match &s.source {
-                    Some(KeySource::Color { r, g, b }) => kc.color = Some(format!("#{r:02x}{g:02x}{b:02x}")),
+                    Some(KeySource::Color { r, g, b }) => {
+                        kc.color = Some(format!("#{r:02x}{g:02x}{b:02x}"))
+                    }
                     Some(KeySource::Image { path }) => kc.image = Some(path.clone()),
                     None => {}
                 }
                 (k, kc)
             })
             .collect();
-        Config { brightness: Some(self.brightness), keys, plugins: self.plugin_cfg.clone() }
+        Config {
+            brightness: Some(self.brightness),
+            keys,
+            plugins: self.plugin_cfg.clone(),
+        }
     }
 }
 
@@ -113,16 +121,27 @@ pub fn build_keys(config: &Config) -> Result<Built> {
     let mut keys = BTreeMap::new();
     for (&k, kc) in &config.keys {
         let source = kc.source();
-        let image = source.as_ref().map(load_source).transpose().with_context(|| format!("key {k}"))?;
-        keys.insert(k, KeyState {
+        let image = source
+            .as_ref()
+            .map(load_source)
+            .transpose()
+            .with_context(|| format!("key {k}"))?;
+        keys.insert(
+            k,
+            KeyState {
                 source,
                 image,
                 press: kc.press.clone(),
                 long_press: kc.long_press.clone(),
                 long_press_ms: kc.long_press_ms,
-            });
+            },
+        );
     }
-    Ok(Built { keys, plugins, plugin_cfg: config.plugins.clone() })
+    Ok(Built {
+        keys,
+        plugins,
+        plugin_cfg: config.plugins.clone(),
+    })
 }
 
 /// A validated config, ready to install.
@@ -154,7 +173,11 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
         if let Some(p) = &k.long_press {
             parts.push(format!("long_press {}", action(p)));
         }
-        if parts.is_empty() { "blank".into() } else { parts.join(", ") }
+        if parts.is_empty() {
+            "blank".into()
+        } else {
+            parts.join(", ")
+        }
     }
 
     let mut out = vec![];
@@ -168,12 +191,15 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
     if old.plugins != new.plugins {
         out.push("plugins: settings changed".into());
     }
-    let all: std::collections::BTreeSet<_> = old.keys.keys().chain(new.keys.keys()).copied().collect();
+    let all: std::collections::BTreeSet<_> =
+        old.keys.keys().chain(new.keys.keys()).copied().collect();
     for k in all {
         match (old.keys.get(&k), new.keys.get(&k)) {
             (None, Some(n)) => out.push(format!("key {k}: added ({})", desc(n))),
             (Some(_), None) => out.push(format!("key {k}: removed")),
-            (Some(o), Some(n)) if o != n => out.push(format!("key {k}: {} -> {}", desc(o), desc(n))),
+            (Some(o), Some(n)) if o != n => {
+                out.push(format!("key {k}: {} -> {}", desc(o), desc(n)))
+            }
             _ => {}
         }
     }
@@ -185,7 +211,11 @@ pub fn diff(old: &Config, new: &Config) -> Vec<String> {
 fn cache_file(cache: &Path, src: &Path) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let bytes = std::fs::read(src).with_context(|| format!("reading {}", src.display()))?;
-    let hash: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let name = match src.extension().and_then(|e| e.to_str()) {
         Some(ext) => format!("{hash}.{}", ext.to_ascii_lowercase()),
         None => hash,
@@ -248,8 +278,14 @@ mod tests {
         let e = anyhow::anyhow!("key 1: reading /home/user/pics/SECRETIMG.png: not found");
         report_config_error("could not save config", &e);
         let text = cap.all_text();
-        assert!(!text.contains("SECRETIMG") && !text.contains("/home/user"), "{text}");
-        assert!(cap.log_bodies().iter().any(|b| b.contains("could not save config")));
+        assert!(
+            !text.contains("SECRETIMG") && !text.contains("/home/user"),
+            "{text}"
+        );
+        assert!(cap
+            .log_bodies()
+            .iter()
+            .any(|b| b.contains("could not save config")));
     }
 
     #[test]
@@ -275,6 +311,9 @@ long_press = { plugin = "ws604", action = "clock_mode", args = { buttons = ["mod
         let mut expected = config.clone();
         expected.brightness = Some(50);
         assert_eq!(inner.config(), expected);
-        assert_eq!(Config::from_toml(&inner.config().to_toml()).unwrap(), expected);
+        assert_eq!(
+            Config::from_toml(&inner.config().to_toml()).unwrap(),
+            expected
+        );
     }
 }

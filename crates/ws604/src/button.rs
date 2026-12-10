@@ -61,7 +61,11 @@ const TABLE: [(Button, &str, u16); 24] = [
 impl Button {
     /// The code the clock expects.
     pub fn code(self) -> u16 {
-        TABLE.iter().find(|(b, ..)| *b == self).expect("every button is in the table").2
+        TABLE
+            .iter()
+            .find(|(b, ..)| *b == self)
+            .expect("every button is in the table")
+            .2
     }
 
     /// The text frame the clock expects: `#` and the decimal code.
@@ -89,11 +93,30 @@ mod tests {
     #[test]
     fn codes_match_the_spec() {
         let expected = [
-            ("mute", 57885), ("on_off", 41565), ("1", 12495), ("2", 6375), ("3", 31365), ("4", 4335),
-            ("5", 14535), ("6", 23205), ("7", 17085), ("8", 19125), ("9", 21165), ("back", 25245),
-            ("0", 26775), ("colon", 45135), ("m1", 57375), ("m2", 45645), ("m3", 22695), ("m4", 59415),
-            ("mode_minus", 765), ("fmt_12_24", 8925), ("num_minus", 36975), ("mode_plus", 49725),
-            ("play_pause", 39015), ("num_plus", 43095),
+            ("mute", 57885),
+            ("on_off", 41565),
+            ("1", 12495),
+            ("2", 6375),
+            ("3", 31365),
+            ("4", 4335),
+            ("5", 14535),
+            ("6", 23205),
+            ("7", 17085),
+            ("8", 19125),
+            ("9", 21165),
+            ("back", 25245),
+            ("0", 26775),
+            ("colon", 45135),
+            ("m1", 57375),
+            ("m2", 45645),
+            ("m3", 22695),
+            ("m4", 59415),
+            ("mode_minus", 765),
+            ("fmt_12_24", 8925),
+            ("num_minus", 36975),
+            ("mode_plus", 49725),
+            ("play_pause", 39015),
+            ("num_plus", 43095),
         ];
         assert_eq!(expected.len(), 24);
         for (name, code) in expected {
@@ -108,6 +131,9 @@ mod tests {
 
     #[test]
     fn unknown_name_errors() {
-        assert!(matches!("nope".parse::<Button>(), Err(Error::UnknownButton(_))));
+        assert!(matches!(
+            "nope".parse::<Button>(),
+            Err(Error::UnknownButton(_))
+        ));
     }
 }

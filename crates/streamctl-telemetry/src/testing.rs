@@ -35,13 +35,29 @@ fn global() -> &'static Global {
     G.get_or_init(|| {
         let spans = InMemorySpanExporter::default();
         let logs = InMemoryLogExporter::default();
-        let tracer = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
-        let logger = SdkLoggerProvider::builder().with_simple_exporter(logs.clone()).build();
+        let tracer = SdkTracerProvider::builder()
+            .with_simple_exporter(spans.clone())
+            .build();
+        let logger = SdkLoggerProvider::builder()
+            .with_simple_exporter(logs.clone())
+            .build();
         let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(tracer.tracer("test")).with_filter(filter_fn(|m| crate::target_exportable(m.target()))))
-            .with(OpenTelemetryTracingBridge::new(&logger).with_filter(filter_fn(|m| crate::target_exportable(m.target()))));
+            .with(
+                tracing_opentelemetry::layer()
+                    .with_tracer(tracer.tracer("test"))
+                    .with_filter(filter_fn(|m| crate::target_exportable(m.target()))),
+            )
+            .with(
+                OpenTelemetryTracingBridge::new(&logger)
+                    .with_filter(filter_fn(|m| crate::target_exportable(m.target()))),
+            );
         let _ = tracing::subscriber::set_global_default(subscriber);
-        Global { spans, logs, tracer, logger }
+        Global {
+            spans,
+            logs,
+            tracer,
+            logger,
+        }
     })
 }
 
@@ -60,17 +76,28 @@ pub fn capture() -> Capture {
     g.logs.reset();
     let metrics = InMemoryMetricExporter::default();
     // Metrics get a fresh provider each time so counts start at zero.
-    let meter = SdkMeterProvider::builder().with_periodic_exporter(metrics.clone()).build();
+    let meter = SdkMeterProvider::builder()
+        .with_periodic_exporter(metrics.clone())
+        .build();
     opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
     opentelemetry::global::set_meter_provider(meter.clone());
     crate::metrics::install(&meter);
-    Capture { _lock: lock, g, metrics, meter }
+    Capture {
+        _lock: lock,
+        g,
+        metrics,
+        meter,
+    }
 }
 
 type Attr = (&'static str, &'static str);
 
 fn has(attrs: &[opentelemetry::KeyValue], want: &[Attr]) -> bool {
-    want.iter().all(|(k, v)| attrs.iter().any(|kv| kv.key.as_str() == *k && kv.value.as_str() == *v))
+    want.iter().all(|(k, v)| {
+        attrs
+            .iter()
+            .any(|kv| kv.key.as_str() == *k && kv.value.as_str() == *v)
+    })
 }
 
 impl Capture {
@@ -81,18 +108,25 @@ impl Capture {
 
     /// Finished spans with this name.
     pub fn spans_named(&self, name: &str) -> Vec<SpanData> {
-        self.spans().into_iter().filter(|s| s.name == name).collect()
+        self.spans()
+            .into_iter()
+            .filter(|s| s.name == name)
+            .collect()
     }
 
     /// The value of a string-ish attribute on a span, rendered as text.
     pub fn span_attr(span: &SpanData, key: &str) -> Option<String> {
-        span.attributes.iter().find(|kv| kv.key.as_str() == key).map(|kv| kv.value.to_string())
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.to_string())
     }
 
     /// Bodies of the log records emitted so far.
     pub fn log_bodies(&self) -> Vec<String> {
         let _ = self.g.logger.force_flush();
-        self.g.logs
+        self.g
+            .logs
             .get_emitted_logs()
             .unwrap_or_default()
             .into_iter()
@@ -108,7 +142,15 @@ impl Capture {
             .get_emitted_logs()
             .unwrap_or_default()
             .into_iter()
-            .map(|l| (l.record.body().map(|b| format!("{b:?}")).unwrap_or_default(), l.record.trace_context().map(|t| t.trace_id.to_string())))
+            .map(|l| {
+                (
+                    l.record
+                        .body()
+                        .map(|b| format!("{b:?}"))
+                        .unwrap_or_default(),
+                    l.record.trace_context().map(|t| t.trace_id.to_string()),
+                )
+            })
             .collect()
     }
 
@@ -125,7 +167,11 @@ impl Capture {
             for sm in rm.scope_metrics() {
                 for m in sm.metrics().filter(|m| m.name() == name) {
                     if let AggregatedMetrics::U64(MetricData::Sum(s)) = m.data() {
-                        total += s.data_points().filter(|p| has(&p.attributes().cloned().collect::<Vec<_>>(), want)).map(|p| p.value()).sum::<u64>();
+                        total += s
+                            .data_points()
+                            .filter(|p| has(&p.attributes().cloned().collect::<Vec<_>>(), want))
+                            .map(|p| p.value())
+                            .sum::<u64>();
                     }
                 }
             }
@@ -140,7 +186,11 @@ impl Capture {
             for sm in rm.scope_metrics() {
                 for m in sm.metrics().filter(|m| m.name() == name) {
                     if let AggregatedMetrics::I64(MetricData::Sum(s)) = m.data() {
-                        total += s.data_points().filter(|p| has(&p.attributes().cloned().collect::<Vec<_>>(), want)).map(|p| p.value()).sum::<i64>();
+                        total += s
+                            .data_points()
+                            .filter(|p| has(&p.attributes().cloned().collect::<Vec<_>>(), want))
+                            .map(|p| p.value())
+                            .sum::<i64>();
                     }
                 }
             }
@@ -155,7 +205,11 @@ impl Capture {
             for sm in rm.scope_metrics() {
                 for m in sm.metrics().filter(|m| m.name() == name) {
                     if let AggregatedMetrics::F64(MetricData::Histogram(h)) = m.data() {
-                        total += h.data_points().filter(|p| has(&p.attributes().cloned().collect::<Vec<_>>(), want)).map(|p| p.count()).sum::<u64>();
+                        total += h
+                            .data_points()
+                            .filter(|p| has(&p.attributes().cloned().collect::<Vec<_>>(), want))
+                            .map(|p| p.count())
+                            .sum::<u64>();
                     }
                 }
             }
@@ -165,12 +219,26 @@ impl Capture {
 
     /// Everything captured, as text: for checking that something never appears.
     pub fn all_text(&self) -> String {
-        format!("{:?}\n{:?}\n{:?}", self.spans(), self.log_bodies_full(), self.metrics_now())
+        format!(
+            "{:?}\n{:?}\n{:?}",
+            self.spans(),
+            self.log_bodies_full(),
+            self.metrics_now()
+        )
     }
 
     fn log_bodies_full(&self) -> String {
         let _ = self.g.logger.force_flush();
-        format!("{:?}", self.g.logs.get_emitted_logs().unwrap_or_default().iter().map(|l| format!("{:?}", l.record)).collect::<Vec<_>>())
+        format!(
+            "{:?}",
+            self.g
+                .logs
+                .get_emitted_logs()
+                .unwrap_or_default()
+                .iter()
+                .map(|l| format!("{:?}", l.record))
+                .collect::<Vec<_>>()
+        )
     }
 }
 
@@ -188,12 +256,17 @@ mod tests {
         let cap = capture();
         let span = info_span!("child");
         propagation::adopt(&span, Some(PARENT));
-        let tp = span.in_scope(propagation::current_traceparent).expect("inside a span");
+        let tp = span
+            .in_scope(propagation::current_traceparent)
+            .expect("inside a span");
         assert!(tp.contains("4bf92f3577b34da6a3ce929d0e0e4736"), "{tp}");
         drop(span);
         let spans = cap.spans_named("child");
         assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].span_context.trace_id().to_string(), "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(
+            spans[0].span_context.trace_id().to_string(),
+            "4bf92f3577b34da6a3ce929d0e0e4736"
+        );
     }
 
     #[test]
@@ -205,7 +278,10 @@ mod tests {
         drop(span);
         let spans = cap.spans_named("root_span");
         assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].parent_span_id, opentelemetry::trace::SpanId::INVALID);
+        assert_eq!(
+            spans[0].parent_span_id,
+            opentelemetry::trace::SpanId::INVALID
+        );
     }
 
     #[test]
@@ -218,12 +294,22 @@ mod tests {
     fn metrics_record_into_capture() {
         let cap = capture();
         let m = metrics();
-        m.key_presses.add(2, &[KeyValue::new("key", "4"), KeyValue::new("kind", "tap")]);
-        m.key_presses.add(1, &[KeyValue::new("key", "1"), KeyValue::new("kind", "tap")]);
-        m.ipc_duration.record(0.25, &[KeyValue::new("type", "status")]);
+        m.key_presses.add(
+            2,
+            &[KeyValue::new("key", "4"), KeyValue::new("kind", "tap")],
+        );
+        m.key_presses.add(
+            1,
+            &[KeyValue::new("key", "1"), KeyValue::new("kind", "tap")],
+        );
+        m.ipc_duration
+            .record(0.25, &[KeyValue::new("type", "status")]);
         assert_eq!(cap.counter("streamctl.key.presses", &[]), 3);
         assert_eq!(cap.counter("streamctl.key.presses", &[("key", "4")]), 2);
-        assert_eq!(cap.histogram_count("streamctl.ipc.duration", &[("type", "status")]), 1);
+        assert_eq!(
+            cap.histogram_count("streamctl.ipc.duration", &[("type", "status")]),
+            1
+        );
     }
 
     #[test]
@@ -232,7 +318,10 @@ mod tests {
         let span = info_span!("work");
         span.in_scope(|| tracing::info!("hello from inside"));
         drop(span);
-        assert!(cap.log_bodies().iter().any(|b| b.contains("hello from inside")));
+        assert!(cap
+            .log_bodies()
+            .iter()
+            .any(|b| b.contains("hello from inside")));
         assert!(cap.all_text().contains("hello from inside"));
     }
 }
