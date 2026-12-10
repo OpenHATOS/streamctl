@@ -1,0 +1,9 @@
+# Picked up automatically by `gitleaks` when run from the repo root.
+title = "streamctl"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Build output, not source"
+paths = ['''(^|/)target/''']
